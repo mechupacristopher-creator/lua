@@ -1,4 +1,4 @@
-local VERSION = "1.9.0"
+local VERSION = "1.9.1"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -284,11 +284,11 @@ local function corners(ball, gx, keeper, volley)
 	local ys = {}
 	if volley then
 
-		if cfg.height ~= "Low" then table.insert(ys, math.clamp(BAR - 2.6 - bias.y, BAR - 4.5, BAR - 1.8)) end
+		if cfg.height ~= "Low" then table.insert(ys, math.clamp(BAR - 3.2 - bias.y, BAR - 4.5, BAR - 2.6)) end
 		table.insert(ys, math.clamp(4 - bias.y, 3, 5))
 		if cfg.height == "Low" then table.insert(ys, 1.6) end
 	else
-		if cfg.height ~= "Low" then table.insert(ys, math.clamp(BAR - 2 - bias.y, BAR - 4, BAR - 1.4)) end
+		if cfg.height ~= "Low" then table.insert(ys, math.clamp(BAR - 2.6 - bias.y, BAR - 4, BAR - 2.2)) end
 		if cfg.height ~= "High" then table.insert(ys, math.clamp(1.6 - bias.y, 1.1, 3.5)) end
 	end
 	local list = {}
@@ -460,7 +460,7 @@ local function computeVolley(m)
 end
 
 local function volleySol()
-	if not cfg.volley or Charge.get() then return nil end
+	if not cfg.volley then return nil end
 	local ok, m = pcall(Volley.offer)
 	if not ok or m == nil then return nil end
 	local c = S.vcache
@@ -630,10 +630,10 @@ do
 		if not s or r == nil then return r end
 		s.intent = r
 
-		if s.sol and not Charge.get() then return s.sol.dir end
-		if s.sol then return r end
 		local v = s.volleySol()
 		if v then return v.dir end
+
+		if s.sol and not Charge.get() then return s.sol.dir end
 		return r
 	end)
 	local oldAim
@@ -763,9 +763,11 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 				local act = e ~= myE and w:get(e, Comp.action)
 				local es = act and w:get(e, Comp.side)
 				if act and act.kind == 1 and act.at and now - act.at < live and act.at ~= S.counteredAt[e] and (not ms or es ~= ms) then
+
 					local p, dir = entPos(w, e), aimOf(w, e)
-					local along = p and dir and Contest.inside(p, dir, me, 1.5, Contest.TACKLE_REACH_MOST)
-					if along then
+					local to = p and (me - p) * Vector3.new(1, 0, 1)
+					local along = to and to.Magnitude
+					if along and along < Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 2 and (along < 3 or not dir or dir:Dot(to.Unit) > 0.3) then
 						S.counteredAt[e] = act.at
 						S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
 						S.dribbleStatus = ("Countered a tackle (%.1f studs, %.2fs into it)"):format(along, now - act.at)
