@@ -1,4 +1,4 @@
-local VERSION = "1.8.1"
+local VERSION = "1.9.0"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -30,11 +30,13 @@ local CComp = require(RS.client.ccomponents)
 local Keeper = require(RS.shared.keeper)
 local Present = require(RS.client.ball.present)
 local Control = require(RS.client.input.control)
+local Net = require(RS.client.net)
+local Dribbles = require(RS.shared.play.dribbles)
 if setthreadidentity then pcall(setthreadidentity, 8) end
 
 local cfg = {
 	aim = false, curve = true, height = "Auto", showTarget = false, range = 220, margin = 2.2,
-	volley = false, dribble = false, dribbleRange = 10, tackle = false, tackleRange = 16,
+	volley = false, dribble = false, tackle = false, tackleRange = 16,
 	save = false, gkPosition = false,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
@@ -53,7 +55,7 @@ if cfg.cfgVersion < 4 then
 end
 
 if G.SSPAimToken ~= TOKEN then return end
-local S = { conns = {}, sol = nil, status = "Idle", track = {} }
+local S = { conns = {}, sol = nil, status = "Idle", track = {}, counteredAt = {} }
 G.SSPAim = S
 local function alive() return G.SSPAim == S end
 
@@ -213,9 +215,7 @@ local function myPos()
 	return me and entPos(w, me), me, w
 end
 
-local function isEnemy(model)
-	local w = S.world
-	if not w then return nil end
+local function entityOf(w, model)
 	local p = model:GetPivot().Position
 	local best, bd
 	for e in w:query(Comp.CHARACTER) do
@@ -225,6 +225,13 @@ local function isEnemy(model)
 			if d < 4 and (not bd or d < bd) then best, bd = e, d end
 		end
 	end
+	return best
+end
+
+local function isEnemy(model)
+	local w = S.world
+	if not w then return nil end
+	local best = entityOf(w, model)
 	if not best then return nil end
 	local me = myEntity(w)
 	if best == me then return false end
@@ -319,6 +326,7 @@ end
 local function logShot(line)
 	pcall(appendfile, "ssp_shotlog.txt", os.date("%H:%M:%S ") .. line .. string.char(10))
 end
+S.logShot = logShot
 
 local function watchShot(sol, biasKey, label)
 	task.spawn(function()
@@ -607,7 +615,7 @@ local function keeperStep(now)
 	if not ok then S.gkMove, S.gkStatus = nil, "Keeper error: " .. tostring(err) end
 end
 
-local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle }
+local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind }
 if restorefunction and isfunctionhooked then
 	for _, f in ipairs(HOOKED) do
 		if isfunctionhooked(f) then pcall(restorefunction, f) end
@@ -621,7 +629,9 @@ do
 		local s = st()
 		if not s or r == nil then return r end
 		s.intent = r
-		if s.sol then return s.sol.dir end
+
+		if s.sol and not Charge.get() then return s.sol.dir end
+		if s.sol then return r end
 		local v = s.volleySol()
 		if v then return v.dir end
 		return r
@@ -661,6 +671,24 @@ do
 		return oldFire(...)
 	end)
 	origFire = oldFire
+	local oldRelease
+	oldRelease = hookfunction(Net.ball_release.fire, function(dir, ...)
+		local s = st()
+		if s and s.sol and cfg.aim and typeof(dir) == "Vector3" then dir = s.sol.dir end
+		return oldRelease(dir, ...)
+	end)
+	local oldChargeKick
+	oldChargeKick = hookfunction(Charge.kick, function(t, power, dir, ...)
+		local s = st()
+		if s and s.sol and cfg.aim and typeof(dir) == "Vector3" then dir = s.sol.dir end
+		return oldChargeKick(t, power, dir, ...)
+	end)
+	local oldWind
+	oldWind = hookfunction(Power.wind, function(t, dir, ...)
+		local s = st()
+		if s and s.sol and cfg.aim and typeof(dir) == "Vector3" then dir = s.sol.dir end
+		return oldWind(t, dir, ...)
+	end)
 	local oldLead
 	oldLead = hookfunction(KickLead.aim, function(start, ...)
 		local s = st()
@@ -723,21 +751,25 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 		if tr then tr.vel = tr.vel:Lerp((p - tr.pos) / math.max(dt, 1 / 240), 0.3) tr.pos = p
 		else S.track[m] = { pos = p, vel = Vector3.zero } end
 	end
+
 	if cfg.dribble and os.clock() - (S.lastDrib or 0) > 0.25 then
-		local me, ball = myPos(), ballPos()
-		if me and ball and (ball - me).Magnitude < 4.5 then
-			for _, m in ipairs(humanoids()) do
-				if isEnemy(m) ~= false then
-					local d = (m:GetPivot().Position - me) * Vector3.new(1, 0, 1)
-					local dist = d.Magnitude
-					if dist > 0.5 and dist < cfg.dribbleRange then
-						local tr = S.track[m]
-						local closing = tr and -tr.vel:Dot(d.Unit) or 0
-						if dist < 5 or closing > 8 then
-							S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
-							S.dribbleStatus = ("Auto dribble fired (enemy %.0f studs, closing %.0f)"):format(dist, closing)
-							break
-						end
+		local me, myE, w = myPos()
+		local ball = ballPos()
+		if me and w and ball and (ball - me).Magnitude < 4.5 then
+			local now = Clock.server()
+			local live = Contest.TACKLE_STARTUP + Contest.TACKLE_WINDOW + 0.15
+			local ms = w:get(myE, Comp.side)
+			for e in w:query(Comp.CHARACTER) do
+				local act = e ~= myE and w:get(e, Comp.action)
+				local es = act and w:get(e, Comp.side)
+				if act and act.kind == 1 and act.at and now - act.at < live and act.at ~= S.counteredAt[e] and (not ms or es ~= ms) then
+					local p, dir = entPos(w, e), aimOf(w, e)
+					local along = p and dir and Contest.inside(p, dir, me, 1.5, Contest.TACKLE_REACH_MOST)
+					if along then
+						S.counteredAt[e] = act.at
+						S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
+						S.dribbleStatus = ("Countered a tackle (%.1f studs, %.2fs into it)"):format(along, now - act.at)
+						break
 					end
 				end
 			end
@@ -789,7 +821,14 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 				local tr = S.track[carrier]
 				local cp = carrier:GetPivot().Position
 				local now0 = ((cp - me) * Vector3.new(1, 0, 1)).Magnitude
-				if now0 <= cfg.tackleRange and tackleReady() then
+
+				local w = S.world
+				local ce = w and entityOf(w, carrier)
+				local act = ce and w:get(ce, Comp.action)
+				local dribbling = act and act.at and Dribbles.acting(act.kind) and Clock.server() - act.at < 1.1
+				if dribbling and now0 <= cfg.tackleRange then
+					S.tackleStatus = "Carrier is dribbling - waiting so you don't get countered"
+				elseif now0 <= cfg.tackleRange and tackleReady() then
 					local dir, dist, tt = interceptDir(me, cp, (tr and tr.vel or Vector3.zero) * Vector3.new(1, 0, 1))
 					if dir then
 						fireContest(dir, os.clock())
@@ -892,6 +931,7 @@ shots:Dropdown({ name = "Corner Height", items = { "Auto", "High", "Low" }, defa
 slider(shots, "Max Distance", 40, 230, "range")
 toggle(shots, "Show Target", "showTarget")
 toggle(shots, "Silent Aim (Bicycle / Volley)", "volley")
+
 local aimStatus = aimTab:Section({ name = "Status", side = "right" })
 liveLabel(aimStatus, function() return S.status or "Idle" end)
 liveLabel(aimStatus, function() return S.last or "No shot yet" end)
@@ -899,8 +939,7 @@ liveLabel(aimStatus, function() return S.last or "No shot yet" end)
 local playTab = win:Tab({ name = "Dribble", icon = "lucide:footprints" })
 local drib = playTab:Section({ name = "Auto Dribble", side = "left" })
 toggle(drib, "Auto Dribble", "dribble")
-slider(drib, "Trigger Range", 5, 20, "dribbleRange")
-liveLabel(drib, function() return S.dribbleStatus or "Dodges when an opponent rushes you with the ball" end)
+liveLabel(drib, function() return S.dribbleStatus or "Dribbles only when an opponent actually slides at you" end)
 local tack = playTab:Section({ name = "Auto Tackle", side = "right" })
 toggle(tack, "Auto Tackle", "tackle")
 slider(tack, "Lock-on Range", 6, 20, "tackleRange")

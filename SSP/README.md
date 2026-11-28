@@ -13,7 +13,7 @@ Toggle the panel with **RightControl** or the minimize button. The **UI Settings
 ## Features
 
 **Aim**
-- Silent Aim: shoot as usual and the shot is re-aimed into the corner farthest from the keeper
+- Silent Aim: aim anywhere while charging (other players see your real aim); on release the shot is re-aimed into the corner farthest from the keeper
 - Max Curve: bends the shot in from outside the post
 - Height is solved for your charge, so the ball crosses the line at the chosen corner height (Auto / High / Low)
 - Power shots keep the aim through the windup
@@ -29,8 +29,8 @@ Toggle the panel with **RightControl** or the minimize button. The **UI Settings
 - Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle (only when you're not moving yourself)
 
 **Dribble**
-- Auto Dribble: uses the game's dribble move when an opponent rushes you while you have the ball (trigger range slider)
-- Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving (lock-on range slider)
+- Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball
+- Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving; waits out the carrier's dribble so you don't get countered and stunned (lock-on range slider)
 
 ## Notes
 
