@@ -739,6 +739,18 @@ local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
 for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "DBRFarm" or o.Name == "DBRHub" or o.Name == "EzeHub" then o:Destroy() end end
 
 local Library = loadstring(game:HttpGet(UI_URL))()
+local LANGS = { English = "en", ["Español"] = "es", ["Português"] = "pt" }
+local TR = {
+	es = { ["Home"] = "Inicio", ["Farming"] = "Farmeo", ["Quests"] = "Misiones", ["Event"] = "Evento", ["Combat"] = "Combate", ["Visuals"] = "Visuales", ["Misc"] = "Otros", ["Status"] = "Estado", ["Spawned"] = "Aparecidos", ["Info"] = "Información", ["RightControl or × hides the menu (EH button on phones). Unload Script (Misc) stops everything. Settings are saved and the script reloads itself after teleports."] = "RightControl o × oculta el menú (botón EH en el móvil). Cerrar script (Otros) detiene todo. Los ajustes se guardan y el script se recarga solo al teletransportarte.", ["Stat Farm"] = "Farmeo de stats", ["Auto Farm Stats"] = "Auto farmear stats", ["Stat to Train"] = "Stat a entrenar", ["Auto Transform"] = "Auto transformarse", ["Kill Bosses While Farming"] = "Matar bosses mientras farmeas", ["World"] = "Mundo", ["Teleport to Best World"] = "Ir al mejor mundo", ["Safe Farm (sky)"] = "Farmeo seguro (cielo)", ["Prefer Small Servers (Earth only)"] = "Preferir servidores pequeños (solo Tierra)", ["Auto Quests (daily + weekly)"] = "Auto misiones (diarias y semanales)", ["Dragon Ball Finder"] = "Buscador de Dragon Balls", ["Auto Halloween Event"] = "Auto evento de Halloween", ["Pumpkin Farm"] = "Farmear calabazas", ["Lights lanterns, fights Corruptkin / Ablaze, smashes pumpkins and claims challenge rewards."] = "Enciende linternas, pelea contra Corruptkin / Ablaze, rompe calabazas y reclama recompensas.", ["Use Ki Skills (no melee)"] = "Usar habilidades de Ki (sin melé)", ["Boss Distance"] = "Distancia al boss", ["Safe Mode"] = "Modo seguro", ["Retreat at Health %"] = "Retirarse con vida %", ["Back at Health %"] = "Volver con vida %", ["ESP Enemies"] = "ESP de enemigos", ["ESP Bosses"] = "ESP de bosses", ["Auto Reconnect"] = "Auto reconectar", ["Server"] = "Servidor", ["Hop to Smallest Server (Earth)"] = "Ir al servidor más pequeño (Tierra)", ["Unload Script"] = "Cerrar script", ["Strength"] = "Fuerza", ["Agility"] = "Agilidad", ["Defense"] = "Defensa", ["Cap"] = "Tope", ["Map not loaded"] = "Mapa sin cargar", ["none"] = "ninguna", ["Pumpkins"] = "Calabazas" },
+	pt = { ["Home"] = "Início", ["Farming"] = "Farm", ["Quests"] = "Missões", ["Event"] = "Evento", ["Combat"] = "Combate", ["Visuals"] = "Visual", ["Misc"] = "Outros", ["Spawned"] = "Apareceram", ["Info"] = "Informação", ["RightControl or × hides the menu (EH button on phones). Unload Script (Misc) stops everything. Settings are saved and the script reloads itself after teleports."] = "RightControl ou × esconde o menu (botão EH no celular). Fechar script (Outros) para tudo. As opções ficam salvas e o script recarrega sozinho após teleportes.", ["Stat Farm"] = "Farm de status", ["Auto Farm Stats"] = "Auto farm de status", ["Stat to Train"] = "Status para treinar", ["Auto Transform"] = "Auto transformar", ["Kill Bosses While Farming"] = "Matar chefes enquanto farma", ["World"] = "Mundo", ["Teleport to Best World"] = "Ir para o melhor mundo", ["Safe Farm (sky)"] = "Farm seguro (céu)", ["Prefer Small Servers (Earth only)"] = "Preferir servidores pequenos (só Terra)", ["Auto Quests (daily + weekly)"] = "Auto missões (diárias e semanais)", ["Dragon Ball Finder"] = "Buscador de Dragon Balls", ["Auto Halloween Event"] = "Auto evento de Halloween", ["Pumpkin Farm"] = "Farmar abóboras", ["Lights lanterns, fights Corruptkin / Ablaze, smashes pumpkins and claims challenge rewards."] = "Acende lanternas, luta contra Corruptkin / Ablaze, quebra abóboras e coleta recompensas.", ["Bosses"] = "Chefes", ["Use Ki Skills (no melee)"] = "Usar habilidades de Ki (sem corpo a corpo)", ["Boss Distance"] = "Distância do chefe", ["Safe Mode"] = "Modo seguro", ["Retreat at Health %"] = "Recuar com vida %", ["Back at Health %"] = "Voltar com vida %", ["ESP Enemies"] = "ESP de inimigos", ["ESP Bosses"] = "ESP de chefes", ["Auto Reconnect"] = "Auto reconectar", ["Server"] = "Servidor", ["Hop to Smallest Server (Earth)"] = "Ir para o menor servidor (Terra)", ["Unload Script"] = "Fechar script", ["Strength"] = "Força", ["Agility"] = "Agilidade", ["Defense"] = "Defesa", ["Cap"] = "Limite", ["Map not loaded"] = "Mapa não carregado", ["none"] = "nenhuma", ["Pumpkins"] = "Abóboras" },
+}
+if not cfg.lang then
+	local ok, id = pcall(function() return game:GetService("LocalizationService").RobloxLocaleId end)
+	local code = ok and id:sub(1, 2)
+	cfg.lang = TR[code] and code or "en"
+end
+local function T(text) return TR[cfg.lang] and TR[cfg.lang][text] or text end
+
 local win = Library:window({ name = "Eze Hub" })
 S.gui = guiParent:FindFirstChild("MonolithUI")
 
@@ -752,7 +764,7 @@ end
 local function changed() saveCfg() refreshAll() end
 
 local function Toggle(sec, text, get, set)
-	local api = sec:Toggle({ name = text, default = get(), NoSave = true, Callback = function(v)
+	local api = sec:Toggle({ name = T(text), default = get(), NoSave = true, Callback = function(v)
 		if (get() and true or false) ~= v then set(v) changed() end
 	end })
 	table.insert(toggles, { api = api, get = get })
@@ -764,7 +776,7 @@ local function modeToggle(sec, text, key)
 end
 
 local function Slider(sec, text, min, max, key)
-	sec:Slider({ name = text, min = min, max = max, default = cfg[key], decimals = 0, NoSave = true, Callback = function(v)
+	sec:Slider({ name = T(text), min = min, max = max, default = cfg[key], decimals = 0, NoSave = true, Callback = function(v)
 		v = math.floor(v + 0.5)
 		if cfg[key] ~= v then cfg[key] = v saveCfg() end
 	end })
@@ -782,32 +794,33 @@ local function Paragraph(sec, getText)
 	end)
 end
 
-local home = win:Tab({ name = "Home", icon = "lucide:home" })
-local status = home:Section({ name = "Status", side = "left" })
+local home = win:Tab({ name = T("Home"), icon = "lucide:home" })
+local status = home:Section({ name = T("Status"), side = "left" })
 Paragraph(status, function()
 	local c, parts = cap(), {}
 	for _, n in ipairs(STATS) do
 		local v = stat(n)
-		table.insert(parts, ("%s: <font color=\"#ffffff\">%s</font>%s"):format(NAMES[n], fmt(v), v >= c and " ✓" or ""))
+		table.insert(parts, ("%s: <font color=\"#ffffff\">%s</font>%s"):format(T(NAMES[n]), fmt(v), v >= c and " ✓" or ""))
 	end
 	local w
 	for _, x in ipairs(WORLDS) do if x.place == game.PlaceId then w = x.name end end
 	return ("<b><font color=\"#ffffff\">%s</font></b>\n\n%s\n\nCap: %s  |  Zenkai: %d  |  World: %s")
+		:gsub("Cap:", T("Cap") .. ":"):gsub("World:", T("World") .. ":")
 		:format(S.status, table.concat(parts, "\n"), fmt(c), zenkai(), w or "?")
 end)
-local spawned = home:Section({ name = "Spawned", side = "right" })
+local spawned = home:Section({ name = T("Spawned"), side = "right" })
 local WATCH = table.clone(BOSS_NAMES)
 table.insert(WATCH, "Pumpkin Creature")
 Paragraph(spawned, function()
 	local map, lines = workspace:FindFirstChild("Map"), {}
-	if not map then return "Map not loaded" end
+	if not map then return T("Map not loaded") end
 	local balls = {}
 	for _, m in ipairs(map:GetChildren()) do
 		local n = m:GetAttribute("BallNum")
 		if n then table.insert(balls, n) end
 	end
 	table.sort(balls)
-	table.insert(lines, #balls > 0 and ("<font color=\"#ffb000\">Dragon Balls: %s</font>"):format(table.concat(balls, ", ")) or "Dragon Balls: none")
+	table.insert(lines, #balls > 0 and ("<font color=\"#ffb000\">Dragon Balls: %s</font>"):format(table.concat(balls, ", ")) or "Dragon Balls: " .. T("none"))
 	local npcs = map:FindFirstChild("NPCs")
 	for _, name in ipairs(WATCH) do
 		for _, m in ipairs(npcs and npcs:GetChildren() or {}) do
@@ -821,19 +834,19 @@ Paragraph(spawned, function()
 	local pumpkins = 0
 	local pf = map:FindFirstChild("Pumpkin")
 	for _, m in ipairs(pf and pf:GetChildren() or {}) do if hp(m) then pumpkins += 1 end end
-	table.insert(lines, "Pumpkins: " .. pumpkins)
+	table.insert(lines, T("Pumpkins") .. ": " .. pumpkins)
 	return table.concat(lines, "\n")
 end)
-local info = home:Section({ name = "Info", side = "right" })
-info:Label({ name = "RightControl or × hides the menu (EH button on phones). Unload Script (Misc) stops everything. Settings are saved and the script reloads itself after teleports." })
+local info = home:Section({ name = T("Info"), side = "right" })
+info:Label({ name = T("RightControl or × hides the menu (EH button on phones). Unload Script (Misc) stops everything. Settings are saved and the script reloads itself after teleports.") })
 
-local farming = win:Tab({ name = "Farming", icon = "lucide:dumbbell" })
-local statFarm = farming:Section({ name = "Stat Farm", side = "left" })
+local farming = win:Tab({ name = T("Farming"), icon = "lucide:dumbbell" })
+local statFarm = farming:Section({ name = T("Stat Farm"), side = "left" })
 modeToggle(statFarm, "Auto Farm Stats", "farm")
 do
 	local labels, byLabel = {}, {}
-	for _, t in ipairs(TYPES) do table.insert(labels, NAMES[t]) byLabel[NAMES[t]] = t end
-	statFarm:Dropdown({ name = "Stat to Train", items = labels, default = NAMES[cfg.type], NoSave = true, Callback = function(label)
+	for _, t in ipairs(TYPES) do table.insert(labels, T(NAMES[t])) byLabel[T(NAMES[t])] = t end
+	statFarm:Dropdown({ name = T("Stat to Train"), items = labels, default = T(NAMES[cfg.type]), NoSave = true, Callback = function(label)
 		local t = byLabel[label]
 		if t and cfg.type ~= t then cfg.type = t saveCfg() end
 	end })
@@ -841,36 +854,36 @@ end
 cfgToggle(statFarm, "Auto Zenkai", "zenkai")
 cfgToggle(statFarm, "Auto Transform", "transform")
 cfgToggle(statFarm, "Kill Bosses While Farming", "bossFarm")
-local world = farming:Section({ name = "World", side = "right" })
+local world = farming:Section({ name = T("World"), side = "right" })
 cfgToggle(world, "Teleport to Best World", "world")
 cfgToggle(world, "Safe Farm (sky)", "safe")
 cfgToggle(world, "Prefer Small Servers (Earth only)", "small")
 
-local questsTab = win:Tab({ name = "Quests", icon = "lucide:scroll-text" })
-local questSec = questsTab:Section({ name = "Quests", side = "left" })
+local questsTab = win:Tab({ name = T("Quests"), icon = "lucide:scroll-text" })
+local questSec = questsTab:Section({ name = T("Quests"), side = "left" })
 modeToggle(questSec, "Auto Quests (daily + weekly)", "quests")
 modeToggle(questSec, "Dragon Ball Finder", "dragon")
 
-local event = win:Tab({ name = "Event", icon = "lucide:sparkles" })
-local halloween = event:Section({ name = "Halloween", side = "left" })
+local event = win:Tab({ name = T("Event"), icon = "lucide:sparkles" })
+local halloween = event:Section({ name = T("Halloween"), side = "left" })
 modeToggle(halloween, "Auto Halloween Event", "halloween")
 Toggle(halloween, "Pumpkin Farm", function() return S.pumpkin end, function(v)
 	S.pumpkin = v
 	target = nil
 	if v then cfg.farm, cfg.dragon, cfg.quests, cfg.halloween = false, false, false, false end
 end)
-halloween:Label({ name = "Lights lanterns, fights Corruptkin / Ablaze, smashes pumpkins and claims challenge rewards." })
+halloween:Label({ name = T("Lights lanterns, fights Corruptkin / Ablaze, smashes pumpkins and claims challenge rewards.") })
 
-local combat = win:Tab({ name = "Combat", icon = "lucide:swords" })
-local bosses = combat:Section({ name = "Bosses", side = "left" })
+local combat = win:Tab({ name = T("Combat"), icon = "lucide:swords" })
+local bosses = combat:Section({ name = T("Bosses"), side = "left" })
 cfgToggle(bosses, "Use Ki Skills (no melee)", "skills")
 Slider(bosses, "Boss Distance", 40, 150, "bossRange")
-local safeMode = combat:Section({ name = "Safe Mode", side = "right" })
+local safeMode = combat:Section({ name = T("Safe Mode"), side = "right" })
 Slider(safeMode, "Retreat at Health %", 10, 90, "retreatAt")
 Slider(safeMode, "Back at Health %", 20, 100, "resumeAt")
 
-local visuals = win:Tab({ name = "Visuals", icon = "lucide:eye" })
-local espSec = visuals:Section({ name = "ESP", side = "left" })
+local visuals = win:Tab({ name = T("Visuals"), icon = "lucide:eye" })
+local espSec = visuals:Section({ name = T("ESP"), side = "left" })
 cfgToggle(espSec, "ESP Enemies", "espEnemies")
 cfgToggle(espSec, "ESP Bosses", "espBosses")
 
@@ -931,13 +944,25 @@ task.spawn(function()
 	end
 end)
 
-local misc = win:Tab({ name = "Misc", icon = "lucide:settings" })
-local miscSec = misc:Section({ name = "Misc", side = "left" })
+local misc = win:Tab({ name = T("Misc"), icon = "lucide:settings" })
+local miscSec = misc:Section({ name = T("Misc"), side = "left" })
 cfgToggle(miscSec, "Anti-AFK", "antiAfk")
 cfgToggle(miscSec, "Auto Reconnect", "reconnect")
-local server = misc:Section({ name = "Server", side = "right" })
-server:Button({ name = "Hop to Smallest Server (Earth)", Callback = function() if not hopSmallest() then S.status = "Server hop only works on Earth" end end })
-server:Button({ name = "Unload Script", Callback = function() S.Unload() end })
+local server = misc:Section({ name = T("Server"), side = "right" })
+server:Button({ name = T("Hop to Smallest Server (Earth)"), Callback = function() if not hopSmallest() then S.status = "Server hop only works on Earth" end end })
+do
+	local current = "English"
+	for label, code in pairs(LANGS) do if code == cfg.lang then current = label end end
+	local langSec = misc:Section({ name = "Language / Idioma", side = "left" })
+	langSec:Dropdown({ name = "Language / Idioma", items = { "English", "Español", "Português" }, default = current, NoSave = true, Callback = function(label)
+		local code = LANGS[label]
+		if not code or code == cfg.lang then return end
+		cfg.lang = code
+		saveCfg()
+		task.defer(function() loadstring(isfile and isfile(FILE) and readfile(FILE) or game:HttpGet(SOURCE_URL))() end)
+	end })
+end
+server:Button({ name = T("Unload Script"), Callback = function() S.Unload() end })
 
 function S.Unload()
 	if S.unloaded then return end

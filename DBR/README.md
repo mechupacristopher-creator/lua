@@ -36,6 +36,7 @@ Toggle the panel with **RightControl** or the minimize button. The **UI Settings
 - ESP for enemies and bosses (name, HP, distance)
 
 **Misc**
+- Language selector: English, Español, Português
 - Anti-AFK, auto reconnect
 - Reloads itself after world teleports; settings are saved
 
