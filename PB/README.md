@@ -14,7 +14,8 @@ Toggle the panel with **RightControl**.
 
 **Shooting**
 - Auto Green: hold or tap E and the shot is released for you, with ping compensation
-- Timing Offset slider and Auto Calibrate (learns from every Early / Late result, per meter type)
+- Timing Offset slider and Auto Calibrate (learns from every Early / Late result, per meter type and shot speed)
+- Server Clock Timing (untested, off by default): times the release from the server's shot clock instead of the on-screen meter
 - Auto Shoot with range, Anti Contest (only shoots with open space)
 - Auto Self Lob: throws yourself a lob when you drive at the rim
 - Shot Glide and Gather Glide
@@ -22,16 +23,20 @@ Toggle the panel with **RightControl**.
 **Dribbling**
 - Dribble Glide
 - Auto Ankle Breaker (uses a dribble move when a defender gets close)
-- Combos: type moves (e.g. `Crossover, Spin, StepBack`), play them with a key or button, optional loop
+- Combo builder: pick moves from a list (Add / Remove Last / Clear), play with a key or button, optional loop; each move waits for the last one to finish
 
 **Defense**
-- Auto Guard: plays full-court defense by moving your player like the keyboard would (walks and sprints, no teleporting), stays between the ball handler and the hoop and predicts their moves and dribbles; press any movement key to take over
+- Auto Guard: plays full-court defense by moving your player like the keyboard would (walks and sprints, no teleporting), stays between the ball handler and the hoop they attack, keeps a gap, recovers to the rim when beaten and predicts their dribble moves (learns each one over time); press any movement key to take over
 - Auto Block (range and delay): only jumps on real shots, pump fakes are ignored
 - Auto Steal, Auto Rebound
 
 **Player**
 - Speed Boost, Infinite Stamina, Always Sprint
 - Custom FOV, Fullbright, Remove Post Effects, Anti AFK
+
+## Not tested in a match yet
+
+Server Clock Timing, the combo builder, and the latest guard changes (rim recovery, perimeter gap, dribble-move prediction).
 
 ## Notes
 

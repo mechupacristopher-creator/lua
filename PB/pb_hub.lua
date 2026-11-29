@@ -1,4 +1,4 @@
-local VERSION = "1.5.2"
+local VERSION = "1.7.4"
 local CFG_FILE = "pg_hub_cfg.json"
 
 local G = getgenv()
@@ -19,7 +19,7 @@ local ShootRemote = Remotes.InputService.Shoot
 local MeterSvc = Remotes.MeterService
 
 local cfg = {
-	green = false, timingMs = 0, fullOffset = 1.467, autoCal = false, meterCal3 = {},
+	green = false, timingMs = 0, fullOffset = 1.467, serverClock = false, autoCal = false, meterCal5 = {},
 	speed = false, speedMult = 1.3, infStamina = false, alwaysSprint = false,
 	magnet = false, magnetRange = 25,
 	autoShoot = false, shootRange = 25, antiContest = false, openDist = 6,
@@ -31,8 +31,8 @@ local cfg = {
 	fov = false, fovValue = 80, fullbright = false, noPost = false, antiAfk = false,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
-for _, k in ipairs({ "green", "speed", "infStamina", "alwaysSprint", "magnet", "autoShoot", "dribbleGlide", "gatherGlide", "shotGlide", "ankle", "loopCombo", "block", "steal", "guard", "selfLob", "fov", "fullbright", "noPost", "antiAfk" }) do cfg[k] = false end
-if type(cfg.meterCal3) ~= "table" then cfg.meterCal3 = {} end
+for _, k in ipairs({ "green", "serverClock", "speed", "infStamina", "alwaysSprint", "magnet", "autoShoot", "dribbleGlide", "gatherGlide", "shotGlide", "ankle", "loopCombo", "block", "steal", "guard", "selfLob", "fov", "fullbright", "noPost", "antiAfk" }) do cfg[k] = false end
+if type(cfg.meterCal5) ~= "table" then cfg.meterCal5 = {} end
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
 local S = { conns = {}, status = "Idle", last = "No shot yet", cfg = cfg }
@@ -43,16 +43,22 @@ local function conn(c) table.insert(S.conns, c) return c end
 local function myChar() return workspace.Characters:FindFirstChild(LP.Name) end
 
 local CharCtrl
-for _, t in ipairs(getgc(true)) do
-	if type(t) == "table" and type(rawget(t, "Get")) == "function" and type(rawget(t, "loadCharacter")) == "function" then
-		CharCtrl = t
-		break
+local lastCtrlScan = -5
+local function charCtrl()
+	if CharCtrl or os.clock() - lastCtrlScan < 5 then return CharCtrl end
+	lastCtrlScan = os.clock()
+	for _, t in ipairs(getgc(true)) do
+		if type(t) == "table" and type(rawget(t, "Get")) == "function" and type(rawget(t, "loadCharacter")) == "function" then
+			CharCtrl = t
+			break
+		end
 	end
+	return CharCtrl
 end
 
 local function A(model, key)
 	if not model then return nil end
-	if CharCtrl then
+	if charCtrl() then
 		local ok, map = pcall(CharCtrl.Get, CharCtrl)
 		local st = ok and map and map[model]
 		if st and st.attributes and st.attributes[key] ~= nil then return st.attributes[key] end
@@ -66,7 +72,7 @@ local function hasBall(model)
 end
 
 local function charModels()
-	if CharCtrl then
+	if charCtrl() then
 		local ok, map = pcall(CharCtrl.Get, CharCtrl)
 		if ok and type(map) == "table" then
 			local list = {}
@@ -110,11 +116,12 @@ local function release(reason, est, lead)
 end
 
 local function calKey(meterType, speed)
-	return (meterType or "") .. ":" .. string.format("%.1f", tonumber(speed) or 0)
+	return (meterType or "") .. ":" .. string.format("%.1f", tonumber(speed) or 0) .. (cfg.serverClock and ":clk" or "")
 end
 
 local function leadMs(meterType, speed)
-	return readPing() * 0.5 - 6 + cfg.timingMs + (cfg.meterCal3[calKey(meterType, speed)] or 0)
+	local ping = readPing()
+	return (cfg.serverClock and ping - 40 or ping * 0.5 - 6) + cfg.timingMs + (cfg.meterCal5[calKey(meterType, speed)] or 0)
 end
 S.leadMs = leadMs
 
@@ -125,6 +132,14 @@ local function check()
 	local lead = math.max(leadMs(shot.meterType, shot.speed), 0) / 1000
 	local full = cfg.fullOffset
 	shot.full = full
+	if cfg.serverClock and shot.sst and shot.minD then
+		local stepSize = shot.rate / 60
+		local kTop = (full - shot.m0) / stepSize
+		local clockD = S.clockD and math.min(shot.minD, S.clockD + 0.01) or shot.minD
+		shot.kTop, shot.clockD = kTop, clockD
+		if os.clock() >= shot.sst + kTop / 60 + clockD - lead then release("Auto release", est, lead) end
+		return
+	end
 	if (full - est) / shot.rate <= lead then release("Auto release", est, lead) end
 end
 
@@ -145,11 +160,12 @@ local function logShot(s, timing, contest)
 	local samples = {}
 	for _, p in ipairs(s.samples) do samples[#samples + 1] = string.format("%.0f:%.3f", p[1] * 1000, p[2]) end
 	dbg(string.format(
-		"SHOT type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est %.3f / full %.3f, lead %s ms, ping %.0f, offset %d) | rate=%s speed=%s | userReleaseBlocked=%d | %s",
+		"SHOT type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est %.3f / full %.3f, lead %s ms, ping %.0f, offset %d) | rate=%s speed=%s | clock=%s kTop=%s | userReleaseBlocked=%d | %s",
 		tostring(s.meterType), tostring(s.win), timing and TIMING[timing] or "none", tostring(contest), tostring(s.green or false),
 		tostring(s.reason or "none"), s.relT and string.format("%.0f", s.relT * 1000) or "-",
 		s.relEst or -1, s.full or -1, s.relLead and string.format("%.0f", s.relLead * 1000) or "-", s.relPing or pingMs, cfg.timingMs,
-		s.rate and string.format("%.3f/s", s.rate) or "-", tostring(s.speed), s.blocked, why))
+		s.rate and string.format("%.3f/s", s.rate) or "-", tostring(s.speed),
+		s.clockD and string.format("%.0fms", s.clockD * 1000) or "none", s.kTop and string.format("%.1f", s.kTop) or "-", s.blocked, why))
 	dbg("  samples(ms:offset) " .. table.concat(samples, " "))
 end
 
@@ -168,6 +184,14 @@ local function onOffset(char)
 	if not shot.m0 then shot.m0 = mag end
 	shot.steps = (shot.steps or -1) + 1
 	shot.prev, shot.tprev = mag, now
+	if not shot.sst then
+		local sst = tonumber(char:GetAttribute("ShotStartTime"))
+		if sst and sst ~= S.lastSst then shot.sst = sst end
+	end
+	if shot.sst then
+		local d = now - (shot.sst + shot.steps / 60)
+		shot.minD = shot.minD and math.min(shot.minD, d) or d
+	end
 	if shot.steps >= 3 then shot.rate = (mag - shot.m0) / shot.steps * 60 end
 	check()
 end
@@ -185,6 +209,10 @@ end
 
 local function onUnregister(model)
 	if model ~= myChar() then return end
+	if shot and shot.minD and shot.steps and shot.steps >= 6 then
+		S.clockD = S.clockD and (S.clockD * 0.7 + shot.minD * 0.3) or shot.minD
+	end
+	if shot and shot.sst then S.lastSst = shot.sst end
 	shot = nil
 	S.status = "Idle"
 end
@@ -202,9 +230,9 @@ conn(IF.ShowFeedback.OnClientEvent:Connect(function(model, contest, timing)
 		S.last = TIMING[timing] .. (s.relLead and string.format(" - %.0f ms before the top", s.relLead * 1000) or "")
 		if cfg.autoCal and s.relT and s.reason == "Auto release" and timing ~= 5 then
 			local key = calKey(s.meterType, s.speed)
-			local cur = cfg.meterCal3[key] or 0
+			local cur = cfg.meterCal5[key] or 0
 			cur = math.clamp(cur + (timing - 5) * 3, -80, 80)
-			cfg.meterCal3[key] = cur
+			cfg.meterCal5[key] = cur
 			s.calMs = cur
 			saveCfg()
 		end
@@ -307,9 +335,14 @@ conn(RunService.Stepped:Connect(function()
 	end
 	if not char:GetAttribute("CanMove") then return end
 	local ws = math.min(char:GetAttribute("WalkSpeed") or 14, 14)
-	local gTarget, gHandler, gVel
-	if S.computeGuard then gTarget, gHandler, gVel = S.computeGuard() end
+	local gTarget, gHandler, gVel, gGap, gRecover
+	if S.computeGuard then gTarget, gHandler, gVel, gGap, gRecover = S.computeGuard() end
 	S.guardTarget = gTarget
+	S.guardRecover = gRecover
+	if S.guardSprinting and (not gTarget or moveInput()) then
+		S.guardSprinting = false
+		if not sprintHeld and not cfg.alwaysSprint then IS.Sprint:FireServer(false) end
+	end
 	if gTarget and not moveInput() then
 		local off = (gTarget - Proxy.Position) * Vector3.new(1, 0, 1)
 		local dist = off.Magnitude
@@ -318,7 +351,7 @@ conn(RunService.Stepped:Connect(function()
 		local hp = gHandler.HumanoidRootPart.Position
 		local fromHandler = (Proxy.Position - hp) * Vector3.new(1, 0, 1)
 		local dir, mag
-		if fromHandler.Magnitude < cfg.guardGap * 0.7 then
+		if not gRecover and fromHandler.Magnitude < (gGap or cfg.guardGap) * 0.7 then
 			local back = (gTarget - hp) * Vector3.new(1, 0, 1)
 			if back.Magnitude > 0.1 then dir, mag = back.Unit, 1 end
 		elseif dist > 1.2 then
@@ -329,19 +362,19 @@ conn(RunService.Stepped:Connect(function()
 		else
 			S.guardMove = Vector3.zero
 		end
-		local sprinting = char:GetAttribute("Sprinting")
-		if os.clock() - (S.guardSprintT or 0) > 0.4 then
-			if dist > 5 and not sprinting then
-				S.guardSprintT = os.clock()
+		local wantSprint = dist > 5 or gRecover
+		if os.clock() - (S.guardSprintT or 0) > 0.3 then
+			if wantSprint and not S.guardSprinting then
+				S.guardSprintT, S.guardSprinting = os.clock(), true
 				IS.Sprint:FireServer(true)
-			elseif dist < 2 and sprinting and not sprintHeld and not cfg.alwaysSprint then
-				S.guardSprintT = os.clock()
-				IS.Sprint:FireServer(false)
+			elseif not wantSprint and dist < 2 and S.guardSprinting then
+				S.guardSprintT, S.guardSprinting = os.clock(), false
+				if not sprintHeld and not cfg.alwaysSprint then IS.Sprint:FireServer(false) end
 			end
 		end
 		if dist > 8 and os.clock() - (S.guardLogT or 0) > 1 then
 			S.guardLogT = os.clock()
-			dbg(string.format("GUARD %s (%s) gap %.1f studs", gHandler.Name, tostring(A(gHandler, "Action")), dist))
+			dbg(string.format("GUARD %s (%s) %.1f studs from spot%s", gHandler.Name, tostring(A(gHandler, "Action")), dist, gRecover and " RECOVER to rim" or ""))
 		end
 	end
 	local mult = cfg.speed and cfg.speedMult or 1
@@ -389,6 +422,94 @@ end)
 local DribbleCfg
 pcall(function() DribbleCfg = require(RS.Aero.Shared.Config.Game.Dribbling) end)
 if setthreadidentity then pcall(setthreadidentity, 8) end
+local DribbleIdx = {}
+if DribbleCfg and type(DribbleCfg.Moves) == "table" then
+	for _, cats in pairs(DribbleCfg.Moves) do
+		for cat, pk in pairs(cats) do
+			if type(pk) == "table" then
+				for name, dirs in pairs(pk) do
+					if type(dirs) == "table" then
+						DribbleIdx[name] = DribbleIdx[name] or {}
+						DribbleIdx[name][cat] = dirs
+					end
+				end
+			end
+		end
+	end
+end
+if type(cfg.dribbleLearn) ~= "table" then cfg.dribbleLearn = {} end
+
+local function moveProfile(model)
+	local pkg = A(model, "LastDribblePackage")
+	local e = pkg and DribbleIdx[pkg]
+	if not e then return nil end
+	local dirs = (A(model, "LastDribbleEscape") and e.Escape) or e.Standing or e.Escape
+	if not dirs then return nil end
+	local d = dirs[A(model, "LastDribbleDirection") or ""] or dirs.Idle
+	if not d then for _, v in pairs(dirs) do d = v break end end
+	if not d or type(d.Velocity) ~= "table" then return nil end
+	local total = 0
+	for _, st in ipairs(d.Velocity) do total += st.deltaTime or 0 end
+	return d.Velocity, pkg, total
+end
+
+local function moveDisp(steps, look, fromT, sign, scale)
+	local disp, t = Vector3.zero, 0
+	for _, st in ipairs(steps) do
+		local dt = st.deltaTime or 0
+		local a, b = math.max(t, fromT), t + dt
+		if b > a then
+			local dir = CFrame.Angles(0, math.rad((st.VelocityAngle or 0) * sign), 0):VectorToWorldSpace(look)
+			disp += dir * (st.Velocity or 0) * (b - a) * scale
+		end
+		t += dt
+	end
+	return disp
+end
+
+local dribState = setmetatable({}, { __mode = "k" })
+local function dribblePrediction(model, hp)
+	local act = A(model, "Action")
+	local st = dribState[model]
+	local now = os.clock()
+	if act == "Dribbling" and (not st or st.lastAct ~= "Dribbling") then
+		local steps, pkg, total = moveProfile(model)
+		if steps then
+			local look = model.HumanoidRootPart.CFrame.LookVector * Vector3.new(1, 0, 1)
+			if look.Magnitude > 0.01 then
+				st = { steps = steps, pkg = pkg, total = total, t0 = now, pos0 = hp, look = look.Unit, hand = tostring(A(model, "Hand")) }
+				dribState[model] = st
+			end
+		end
+	end
+	if st then
+		st.lastAct = act
+		local key = st.pkg and (st.pkg .. ":" .. st.hand)
+		local learn = key and cfg.dribbleLearn[key] or {}
+		local el = now - (st.t0 or now)
+		if st.steps and el < st.total then
+			return hp + moveDisp(st.steps, st.look, el, learn.sign or 1, learn.scale or 1)
+		end
+		if st.steps and not st.learned and el >= st.total + 0.15 then
+			st.learned = true
+			local actual = (hp - st.pos0) * Vector3.new(1, 0, 1)
+			local pPlus = moveDisp(st.steps, st.look, 0, 1, 1)
+			local pMinus = moveDisp(st.steps, st.look, 0, -1, 1)
+			if actual.Magnitude > 1 and (pPlus - pMinus).Magnitude > 1 then
+				local sign = (actual - pPlus).Magnitude <= (actual - pMinus).Magnitude and 1 or -1
+				local pred = sign == 1 and pPlus or pMinus
+				local ratio = pred.Magnitude > 0.5 and math.clamp(actual.Magnitude / pred.Magnitude, 0.3, 3) or 1
+				local old = cfg.dribbleLearn[key] or {}
+				cfg.dribbleLearn[key] = { sign = sign, scale = old.scale and (old.scale * 0.7 + ratio * 0.3) or ratio, n = (old.n or 0) + 1 }
+				saveCfg()
+				dbg(string.format("LEARN %s -> sign %d, scale %.2f (moved %.1f studs, predicted %.1f)", key, sign, cfg.dribbleLearn[key].scale, actual.Magnitude, pred.Magnitude))
+			end
+			st.steps = nil
+		end
+	end
+	return nil
+end
+
 local MOVES = { "Crossover", "Hesitation", "BehindBack", "DoubleBehindBack", "DoubleCrossover", "Tween", "Spin", "HalfSpin", "StepBack", "SnatchBack", "Breakdown", "Combo", "SwitchHand" }
 
 local function inputFor(move, hand)
@@ -410,12 +531,16 @@ local function doMove(move)
 	return true
 end
 
-local function parseCombo()
-	local list = {}
-	for name in string.gmatch(cfg.combo or "", "[^,%s]+") do
-		for _, m in ipairs(MOVES) do if m:lower() == name:lower() then list[#list + 1] = m end end
+if type(cfg.comboList) ~= "table" then cfg.comboList = { "Crossover", "BehindBack", "StepBack" } end
+
+local function waitIdle(timeout)
+	local t0 = os.clock()
+	while os.clock() - t0 < timeout do
+		local me = myChar()
+		if not me or (A(me, "Action") or "") == "" then return true end
+		task.wait()
 	end
-	return list
+	return false
 end
 
 local comboRunning = false
@@ -424,11 +549,14 @@ local function playCombo()
 	comboRunning = true
 	task.spawn(function()
 		repeat
-			for _, m in ipairs(parseCombo()) do
+			for _, m in ipairs(cfg.comboList) do
+				if not waitIdle(2) then break end
 				local char = myChar()
 				if not alive() or not char or not hasBall(char) then break end
 				doMove(m)
-				task.wait(0.5)
+				dbg("COMBO " .. m)
+				local t0 = os.clock()
+				repeat task.wait() until os.clock() - t0 > 0.6 or (A(char, "Action") or "") ~= ""
 			end
 		until not (cfg.loopCombo and alive() and myChar() and hasBall(myChar()))
 		comboRunning = false
@@ -472,6 +600,14 @@ local function nearestGoal(pos)
 	return best, bd
 end
 
+local function goalOf(model, pos)
+	local g = A(model, "Goal")
+	if typeof(g) == "Instance" and g:IsA("BasePart") and g.Parent then
+		return g, flatDist(g.Position, pos)
+	end
+	return nearestGoal(pos)
+end
+
 local lastShootT, lastAnkleT, lastStealT = 0, 0, 0
 local blockedShots = setmetatable({}, { __mode = "k" })
 local fakeLogged = setmetatable({}, { __mode = "k" })
@@ -489,7 +625,7 @@ task.spawn(function()
 			if iHave and action == "" then
 				local opp, od = nearestOpp(pos)
 				if cfg.autoShoot and now - lastShootT > 1.5 then
-					local _, gd = nearestGoal(pos)
+					local _, gd = goalOf(me, pos)
 					if gd <= cfg.shootRange and (not cfg.antiContest or od >= cfg.openDist) then
 						lastShootT = now
 						ShootRemote:FireServer({ Shoot = true, Input = "E" })
@@ -568,19 +704,36 @@ function S.computeGuard()
 		vel = prev and prev.vel:Lerp(vel, 0.35) or vel
 		guardPrev[best] = { t = now, pos = hp, vel = vel }
 	end
-	local lead = pingMs / 2000 + ((A(best, "Action") == "Dribbling") and 0.3 or 0.12)
-	local predicted = hp + vel * lead
-	local goal = nearestGoal(predicted)
+	local speed = vel.Magnitude
+	local moveEnd = dribblePrediction(best, hp)
+	local lead = pingMs / 2000 + math.min(0.12 + speed * 0.01, 0.35)
+	local predicted = moveEnd or (hp + vel * lead)
+	local goal = goalOf(best, predicted)
 	if not goal then return nil end
 	local toGoal = (goal.Position - predicted) * Vector3.new(1, 0, 1)
 	if toGoal.Magnitude < 0.1 then return nil end
-	local target = Vector3.new(predicted.X, pos.Y, predicted.Z) + toGoal.Unit * math.min(cfg.guardGap, toGoal.Magnitude)
-	return target, best, vel
+	local drive = vel:Dot(toGoal.Unit)
+	local gap = math.max(cfg.guardGap, math.min(toGoal.Magnitude * 0.25, 12)) + math.clamp(drive * 0.25, 0, 4)
+	if speed < 3 and toGoal.Magnitude < 30 then gap = cfg.guardGap * 0.75 end
+	local fromHandler = (pos - hp) * Vector3.new(1, 0, 1)
+	local behind = fromHandler.Magnitude > 0.5 and fromHandler.Unit:Dot(toGoal.Unit) < 0.5
+	if behind and drive > 4 then
+		local rim = goal.Position + ((hp - goal.Position) * Vector3.new(1, 0, 1)).Unit * 4
+		return Vector3.new(rim.X, pos.Y, rim.Z), best, vel, gap, true
+	end
+	local target = Vector3.new(predicted.X, pos.Y, predicted.Z) + toGoal.Unit * math.min(gap, toGoal.Magnitude)
+	return target, best, vel, gap, false
 end
 
 task.spawn(function()
 	while alive() do
-		if cfg.guard and cfg.guardHoldG then setHoldG(S.guardTarget ~= nil) elseif holdingG then setHoldG(false) end
+		if cfg.guard and cfg.guardHoldG then
+			local t = S.guardTarget
+			local near = t and ((t - Proxy.Position) * Vector3.new(1, 0, 1)).Magnitude < 2.5 and not S.guardRecover
+			setHoldG(near == true)
+		elseif holdingG then
+			setHoldG(false)
+		end
 		task.wait(0.05)
 	end
 end)
@@ -590,7 +743,7 @@ task.spawn(function()
 	while alive() do
 		local me = myChar()
 		if cfg.selfLob and me and hasBall(me) and (A(me, "Action") or "") == "" and os.clock() - lastLobT > 2 then
-			local g, gd = nearestGoal(Proxy.Position)
+			local g, gd = goalOf(me, Proxy.Position)
 			local d = moveInput()
 			if g and gd <= cfg.lobRange and gd > 4 and d and d:Dot(((g.Position - Proxy.Position) * Vector3.new(1, 0, 1)).Unit) > 0.6 then
 				lastLobT = os.clock()
@@ -680,12 +833,13 @@ local ag = shootTab:Section({ name = "Auto Green", side = "left" })
 S.greenToggle = ag:Toggle({ name = "Auto Green", default = false, Callback = setCfg("green") })
 ag:Slider({ name = "Timing Offset (ms)", min = -80, max = 80, default = cfg.timingMs, decimals = 0,
 	Callback = function(v) setCfg("timingMs")(math.floor(v + 0.5)) end })
+ag:Toggle({ name = "Server Clock Timing (untested)", default = false, Callback = setCfg("serverClock") })
 ag:Label({ name = "Hold or tap E. Late? Raise the offset. Early? Lower it." })
 local cal = shootTab:Section({ name = "Auto Calibrate", side = "left" })
 cal:Toggle({ name = "Auto Calibrate", default = cfg.autoCal, Callback = setCfg("autoCal") })
 cal:Label({ name = "Learns from every Early / Late result, separately for each meter." })
 cal:Button({ name = "Reset Timing", Callback = function()
-	cfg.meterCal3 = {}
+	cfg.meterCal5 = {}
 	saveCfg()
 	Library:create_notification({ name = "Timing reset", duration = 2 })
 end })
@@ -722,8 +876,23 @@ slider(dg, "Dribble Glide Speed", 2, 14, "dribbleGlideSpeed")
 toggle(dg, "Auto Ankle Breaker", "ankle")
 slider(dg, "Ankle Range (studs)", 4, 20, "ankleRange")
 local cb = dribTab:Section({ name = "Combos", side = "right" })
-cb:Textbox({ name = "Combo", placeholder = cfg.combo, Callback = function(t) if t ~= "" then setCfg("combo")(t) end end })
-cb:Label({ name = "Moves: " .. table.concat(MOVES, ", ") })
+local pickMove = MOVES[1]
+cb:Dropdown({ name = "Move", items = MOVES, default = pickMove, Callback = function(v) pickMove = v end })
+cb:Button({ name = "Add Move", Callback = function()
+	table.insert(cfg.comboList, pickMove)
+	saveCfg()
+end })
+cb:Button({ name = "Remove Last", Callback = function()
+	table.remove(cfg.comboList)
+	saveCfg()
+end })
+cb:Button({ name = "Clear Combo", Callback = function()
+	cfg.comboList = {}
+	saveCfg()
+end })
+liveLabel(cb, function()
+	return #cfg.comboList > 0 and ("Combo: " .. table.concat(cfg.comboList, " > ")) or "Combo: add moves above"
+end)
 cb:Button({ name = "Play Combo", Callback = playCombo })
 cb:Keybind({ name = "Combo Key", default = Enum.KeyCode[cfg.comboKey or "J"] or Enum.KeyCode.J, Callback = function(k) setCfg("comboKey")(k.Name) end })
 toggle(cb, "Loop Combo", "loopCombo")
@@ -772,6 +941,7 @@ function S.Unload()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	cfg.fullbright, cfg.noPost = false, false
 	pcall(setHoldG, false)
+	if S.guardSprinting then pcall(function() IS.Sprint:FireServer(false) end) end
 	pcall(applyLighting)
 	Camera.FieldOfView = defaultFov
 	pcall(function() Library:Unload() end)
