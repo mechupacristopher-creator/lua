@@ -10,6 +10,7 @@ local GAMES = {
 	[3631977525] = { "Vantage", "Vantage/vantage_hub.lua" },
 	[98929893] = { "Dragon Ball Rage", "DBR/dbr_hub.lua" },
 	[2114144926] = { "Ultimate Tower Defense", "UTD/eze_hub_utd.lua" },
+	[10773229738] = { "Basketball Duels", "BD/bd_hub.lua" },
 }
 
 local function notify(text)
