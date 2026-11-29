@@ -825,7 +825,7 @@ Paragraph(spawned, function()
 	return table.concat(lines, "\n")
 end)
 local info = home:Section({ name = "Info", side = "right" })
-info:Label({ name = "Toggle the UI with RightControl or the minimize button. Settings are saved and the script reloads itself after teleports." })
+info:Label({ name = "RightControl or × hides the menu (EH button on phones). Unload Script (Misc) stops everything. Settings are saved and the script reloads itself after teleports." })
 
 local farming = win:Tab({ name = "Farming", icon = "lucide:dumbbell" })
 local statFarm = farming:Section({ name = "Stat Farm", side = "left" })
