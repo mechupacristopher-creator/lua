@@ -8,7 +8,7 @@ Silent aim and auto play hub for [Street Soccer Pro](https://www.roblox.com/game
 loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/SSP/ssp_hub.lua"))()
 ```
 
-Toggle the panel with **RightControl** or the minimize button. The **UI Settings** tab lets you change colors, the toggle key, opacity and add floating buttons for mobile.
+Hide or show the menu with **RightControl** (phones: tap the **EH** button). The UI settings let you change the accent color, glass opacity, blur, scale and toggle key.
 
 ## Features
 
@@ -29,7 +29,7 @@ Toggle the panel with **RightControl** or the minimize button. The **UI Settings
 - Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle (only when you're not moving yourself)
 
 **Dribble**
-- Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball
+- Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball, with experimental timing for point-blank tackles
 - Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving; waits out the carrier's dribble so you don't get countered and stunned (lock-on range slider)
 
 ## Notes

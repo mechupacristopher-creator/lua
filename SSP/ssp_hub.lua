@@ -1,4 +1,4 @@
-local VERSION = "1.9.1"
+local VERSION = "1.9.2"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -615,7 +615,8 @@ local function keeperStep(now)
 	if not ok then S.gkMove, S.gkStatus = nil, "Keeper error: " .. tostring(err) end
 end
 
-local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind }
+local COUNTER_BACKDATE = 0.3
+local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind, Net.contest.fire }
 if restorefunction and isfunctionhooked then
 	for _, f in ipairs(HOOKED) do
 		if isfunctionhooked(f) then pcall(restorefunction, f) end
@@ -676,6 +677,16 @@ do
 		local s = st()
 		if s and s.sol and cfg.aim and typeof(dir) == "Vector3" then dir = s.sol.dir end
 		return oldRelease(dir, ...)
+	end)
+
+	local oldContest
+	oldContest = hookfunction(Net.contest.fire, function(dir, dribble, b, mirror, t, ...)
+		local s = st()
+		if s and dribble == true and s.counterTackleAt and typeof(t) == "number" then
+			t = t - math.clamp(Clock.server() - s.counterTackleAt, 0, COUNTER_BACKDATE)
+			s.counterTackleAt = nil
+		end
+		return oldContest(dir, dribble, b, mirror, t, ...)
 	end)
 	local oldChargeKick
 	oldChargeKick = hookfunction(Charge.kick, function(t, power, dir, ...)
@@ -769,6 +780,7 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 					local along = to and to.Magnitude
 					if along and along < Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 2 and (along < 3 or not dir or dir:Dot(to.Unit) > 0.3) then
 						S.counteredAt[e] = act.at
+						S.counterTackleAt = act.at
 						S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
 						S.dribbleStatus = ("Countered a tackle (%.1f studs, %.2fs into it)"):format(along, now - act.at)
 						break
@@ -958,7 +970,7 @@ liveLabel(gkStat, function() return S.gkStatus or "Waiting" end)
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local info = miscTab:Section({ name = "Info", side = "left" })
 info:Label({ name = "Shoot as usual: the shot is re-aimed at the corner farthest from the keeper, with max curve, and the height is solved for your charge." })
-info:Label({ name = "Toggle the UI with RightControl." })
+info:Label({ name = "Hide or show the menu with RightControl (phones: tap the EH button)." })
 local actions = miscTab:Section({ name = "Script", side = "right" })
 actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
 
@@ -976,4 +988,4 @@ if screen then
 	end))
 end
 
-Monolith:create_notification({ name = "Eze Hub loaded - RightControl to toggle", duration = 4 })
+Monolith:create_notification({ name = "Eze Hub loaded - RightControl or the EH button toggles it", duration = 4 })
