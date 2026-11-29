@@ -2,12 +2,20 @@
 
 Roblox scripts.
 
-Discord: https://discord.gg/u9cDB4Vgw5 — want a script for your favourite game? Suggest it there.
+Discord: https://discord.gg/u9cDB4Vgw5 — want a script for your favourite game? Suggest it there and it'll be done in less than 5 days.
+
+## Universal loader
+
+One loadstring for every game below. It detects the game you're in and loads the right hub.
+
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/loader.lua"))()
+```
 
 | Script | Game | Folder |
 |---|---|---|
 | Eze Hub | [Dragon Ball Rage](https://www.roblox.com/games/71315343/) | [`DBR`](DBR) |
-| Eze Hub | UTD (tower defense) | [`UTD`](UTD) |
+| Eze Hub | [Ultimate Tower Defense](https://www.roblox.com/games/5902977746/) | [`UTD`](UTD) |
 | Eze Hub | [Street Soccer Pro](https://www.roblox.com/games/119242658671952/) | [`SSP`](SSP) |
 | Eze Hub | [Practical Basketball](https://www.roblox.com/games/80681221431821/) | [`PB`](PB) |
 | Eze Hub | [PING A PONG](https://www.roblox.com/games/80454787540545/) | [`PAP`](PAP) |

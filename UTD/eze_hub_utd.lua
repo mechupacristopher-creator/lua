@@ -922,11 +922,11 @@ if queue and not getgenv().TD_QUEUED then
 end
 
 local C = {
-	panel = Color3.fromRGB(15, 15, 15), bg = Color3.fromRGB(30, 30, 30), side = Color3.fromRGB(18, 18, 18), card = Color3.fromRGB(22, 22, 22),
-	hover = Color3.fromRGB(40, 40, 40), line = Color3.fromRGB(45, 45, 45),
-	text = Color3.fromRGB(240, 240, 240), sub = Color3.fromRGB(150, 150, 150), mute = Color3.fromRGB(105, 105, 110),
-	accent = Color3.fromRGB(100, 150, 255), accent2 = Color3.fromRGB(255, 255, 255),
-	on = Color3.fromRGB(80, 200, 120), off = Color3.fromRGB(15, 15, 15), red = Color3.fromRGB(200, 60, 70), gold = Color3.fromRGB(240, 190, 80),
+	panel = Color3.fromRGB(6, 10, 20), bg = Color3.fromRGB(19, 29, 54), side = Color3.fromRGB(10, 16, 32), card = Color3.fromRGB(13, 21, 40),
+	hover = Color3.fromRGB(30, 45, 80), line = Color3.fromRGB(42, 58, 96),
+	text = Color3.fromRGB(238, 244, 255), sub = Color3.fromRGB(139, 157, 189), mute = Color3.fromRGB(100, 115, 145),
+	accent = Color3.fromRGB(47, 123, 255), accent2 = Color3.fromRGB(79, 209, 255),
+	on = Color3.fromRGB(74, 222, 128), off = Color3.fromRGB(8, 13, 26), red = Color3.fromRGB(239, 68, 90), gold = Color3.fromRGB(245, 190, 80),
 }
 local FONT, BOLD, BLACK = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.GothamBlack
 
@@ -956,29 +956,9 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechu
 local window = Library:window({ name = "Eze Hub" })
 local screen = guiParent:FindFirstChild("MonolithUI")
 
-cfg.uiScale = cfg.uiScale or ((UIS.TouchEnabled and not UIS.KeyboardEnabled) and 0.7 or 1)
-local mainFrame = screen and screen:FindFirstChildOfClass("Frame")
-local uiScale
-if mainFrame then
-	mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-	mainFrame.Position = UDim2.fromScale(0.5, 0.5)
-	uiScale = new("UIScale", { Scale = cfg.uiScale }, mainFrame)
-	local minBtn
-	for _, o in ipairs(mainFrame:GetDescendants()) do
-		if o:IsA("TextButton") and o.Position.X.Scale == 1 and o.Position.X.Offset == -70 then minBtn = o break end
-	end
-	if minBtn then
-
-		if cfg.minimized then
-			press(minBtn.MouseButton1Click)
-		end
-		bind(minBtn.MouseButton1Click:Connect(function() cfg.minimized = not cfg.minimized save() end))
-	end
-end
-
 local function addTab(name, _, order)
 	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Halloween = "lucide:ghost", Settings = "lucide:settings" }
-	return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder" }), wrappers = {}, wide = false }
+	return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
 end
 local function clearPage(page)
 	for _, w in ipairs(page.wrappers) do w:Destroy() end
@@ -986,21 +966,9 @@ local function clearPage(page)
 end
 
 local function section(page, title, order)
-	local s = page.tab:Section({ name = title or "Status", side = "left" })
-	local card = s.elements
-	local wrapper = card.Parent
-	wrapper.LayoutOrder = order or 0
-	table.insert(page.wrappers, wrapper)
-	if not page.wide then
-		page.wide = true
-		local leftCol = wrapper.Parent
-		leftCol.Size = UDim2.new(1, 0, 0, 0)
-		for _, sib in ipairs(leftCol.Parent:GetChildren()) do
-			if sib:IsA("Frame") and sib ~= leftCol then sib.Size = UDim2.new(0, 0, 0, 0) sib.Visible = false end
-		end
-	end
-	local layout = wrapper.Parent:FindFirstChildOfClass("UIListLayout")
-	if layout then layout.SortOrder = Enum.SortOrder.LayoutOrder end
+	local card = page.tab:Section({ name = title or "Status", side = "left" }).elements
+	card.LayoutOrder = order or 0
+	table.insert(page.wrappers, card)
 	return card
 end
 
@@ -1401,20 +1369,7 @@ do
 		notify("Stats reset", "")
 	end)
 	local ui = section(settingsPage, "Interface", 2)
-	local row = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = C.bg }, ui)
-	round(row, 6) outline(row)
-	text(row, { Size = UDim2.new(1, -110, 1, 0), Position = UDim2.fromOffset(10, 0), Text = "UI size" })
-	local sizeL = text(row, { Size = UDim2.fromOffset(44, 20), Position = UDim2.new(1, -78, 0.5, -10), Text = "", Font = BOLD, TextXAlignment = Enum.TextXAlignment.Center })
-	local function setScale(d)
-		cfg.uiScale = math.clamp(math.floor((cfg.uiScale + d) * 10 + 0.5) / 10, 0.5, 1.5)
-		save()
-		if uiScale then uiScale.Scale = cfg.uiScale end
-		sizeL.Text = math.floor(cfg.uiScale * 100 + 0.5) .. "%"
-	end
-	smallButton(row, "−", nil, -104, function() setScale(-0.1) end)
-	smallButton(row, "+", nil, -30, function() setScale(0.1) end)
-	setScale(0)
-	hint(ui, "Smaller is better on phones (50–150%). Minimizing the window with – is remembered after reloads.")
+	hint(ui, "UI size, colors, blur and the toggle key are in the UI Settings tab. On phones the window fits the screen by itself, and the EH button opens or hides it.")
 	local card2 = section(settingsPage, "Script", 3)
 	hint(card2, "RightControl shows/hides the window (change it in UI Settings). If Replay/Next teleports you, the macro reloads by itself.")
 	button(card2, "Unload macro", "danger", function() getgenv().TD_UNLOAD() end)

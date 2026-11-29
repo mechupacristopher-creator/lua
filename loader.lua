@@ -1,0 +1,49 @@
+local BASE = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/"
+
+local GAMES = {
+	[10739112966] = { "Street Soccer Pro", "SSP/ssp_hub.lua" },
+	[10155360168] = { "Illegal Soccer", "IS/illegalsoccer_hub.lua" },
+	[7529591378] = { "Practical Basketball", "PB/pb_hub.lua" },
+	[10772806181] = { "Volleyball: Spike Evolved", "VB/vb_hub.lua" },
+	[10768996872] = { "PING A PONG", "PAP/pap_hub.lua" },
+	[6035872082] = { "RIVALS", "RIVALS/rivals_hub.lua" },
+	[3631977525] = { "Vantage", "Vantage/vantage_hub.lua" },
+	[98929893] = { "Dragon Ball Rage", "DBR/dbr_hub.lua" },
+	[2114144926] = { "Ultimate Tower Defense", "UTD/eze_hub_utd.lua" },
+}
+
+local function notify(text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Eze Hub", Text = text, Duration = 6 })
+	end)
+end
+
+if not game:IsLoaded() then
+	game.Loaded:Wait()
+end
+
+local waited = 0
+while game.GameId == 0 and waited < 10 do
+	waited += task.wait(0.1)
+end
+
+local entry = GAMES[game.GameId]
+if not entry then
+	notify("This game isn't supported yet. Request it in the Discord: discord.gg/u9cDB4Vgw5")
+	return
+end
+
+notify("Loading " .. entry[1] .. "...")
+
+local ok, err = pcall(function()
+	local fn, compileErr = loadstring(game:HttpGet(BASE .. entry[2]))
+	if not fn then
+		error(compileErr)
+	end
+	fn()
+end)
+
+if not ok then
+	notify("Couldn't load " .. entry[1] .. ". Run it again or ask in the Discord.")
+	warn("[Eze Hub] " .. tostring(err))
+end
