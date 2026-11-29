@@ -484,25 +484,6 @@ function library:window(props)
 		end
 	end)
 
-	local sidebar_visible_parts = { sidebar, divider, page_holder, wash }
-	minBtn.Activated:Connect(function()
-		minimized = not minimized
-		close_popup()
-		if minimized then
-			for _, v in ipairs(sidebar_visible_parts) do v.Visible = false end
-			hint.Visible, grip.Visible = false, false
-			tw(main, { Size = dim2(0, main.Size.X.Offset, 0, 52) }, 0.25)
-		else
-			relayout()
-			local target = main.Size
-			main.Size = dim2(0, target.X.Offset, 0, 52)
-			tw(main, { Size = target }, 0.25).Completed:Connect(function()
-				if minimized then return end
-				for _, v in ipairs(sidebar_visible_parts) do v.Visible = true end
-				hint.Visible, grip.Visible = not compact and not touch, not touch
-			end)
-		end
-	end)
 
 	track(uis.InputBegan:Connect(function(i, gpe)
 		if not gpe and i.KeyCode == toggleKey and not win._pickingKey then win.toggle_menu() end
@@ -544,6 +525,11 @@ function library:window(props)
 		openBtn.Visible = show
 	end
 	sync_open_button()
+	minBtn.Activated:Connect(function()
+		openBtn.Visible = true
+		win.toggle_menu(false)
+	end)
+	track(main:GetPropertyChangedSignal("Visible"):Connect(function() if main.Visible then sync_open_button() end end))
 
 	track(run_service.RenderStepped:Connect(function(dt)
 		if main.Visible then rimGrad.Rotation = (rimGrad.Rotation + dt * 45) % 360 end
