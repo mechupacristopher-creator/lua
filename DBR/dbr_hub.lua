@@ -48,7 +48,7 @@ local SAFE_CF = CFrame.new(0, 10000, 0)
 local cfg = {
 	farm = false, type = "Auto", zenkai = true, world = true, safe = true, transform = true, small = true,
 	quests = false, dragon = false, halloween = false,
-	skills = true, retreatAt = 35, resumeAt = 80, bossRange = 100, bossFarm = false,
+	skills = true, retreatAt = 35, resumeAt = 80, bossRange = 100, bossFarm = false, espEnemies = false, espBosses = false,
 	antiAfk = true, reconnect = true,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
@@ -869,6 +869,68 @@ local safeMode = combat:Section({ name = "Safe Mode", side = "right" })
 Slider(safeMode, "Retreat at Health %", 10, 90, "retreatAt")
 Slider(safeMode, "Back at Health %", 20, 100, "resumeAt")
 
+local visuals = win:Tab({ name = "Visuals", icon = "lucide:eye" })
+local espSec = visuals:Section({ name = "ESP", side = "left" })
+cfgToggle(espSec, "ESP Enemies", "espEnemies")
+cfgToggle(espSec, "ESP Bosses", "espBosses")
+
+for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "EzeESP" then o:Destroy() end end
+S.esp = Instance.new("Folder")
+S.esp.Name = "EzeESP"
+S.esp.Parent = guiParent
+local tags = {}
+local function makeTag(m, part, boss)
+	local color = boss and Color3.fromRGB(255, 70, 70) or Color3.fromRGB(255, 220, 90)
+	local bb = Instance.new("BillboardGui")
+	bb.AlwaysOnTop, bb.Adornee, bb.Size, bb.StudsOffsetWorldSpace = true, part, UDim2.fromOffset(200, 34), Vector3.new(0, 5, 0)
+	local text = Instance.new("TextLabel")
+	text.Size, text.BackgroundTransparency, text.TextColor3, text.TextStrokeTransparency = UDim2.fromScale(1, 1), 1, color, 0
+	text.Font, text.TextSize = Enum.Font.GothamBold, boss and 15 or 12
+	text.Parent = bb
+	bb.Parent = S.esp
+	local hl
+	if boss then
+		hl = Instance.new("Highlight")
+		hl.Adornee, hl.FillColor, hl.OutlineColor, hl.FillTransparency, hl.DepthMode = m, color, color, 0.7, Enum.HighlightDepthMode.AlwaysOnTop
+		hl.Parent = S.esp
+	end
+	return { bb = bb, text = text, hl = hl }
+end
+task.spawn(function()
+	while alive() do
+		local seen = {}
+		local map = workspace:FindFirstChild("Map")
+		local npcs = map and map:FindFirstChild("NPCs")
+		local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+		if npcs and root and (cfg.espEnemies or cfg.espBosses) then
+			for _, m in ipairs(npcs:GetChildren()) do
+				local boss = BOSS_SET[m.Name]
+				local wanted
+				if boss then wanted = cfg.espBosses else wanted = cfg.espEnemies and m.Name ~= "Dummy" end
+				local part = wanted and hp(m) and (m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true))
+				local d = part and (part.Position - root.Position).Magnitude
+				if d and d < 15000 then
+					seen[m] = true
+					tags[m] = tags[m] or makeTag(m, part, boss)
+					local hum = m:FindFirstChildOfClass("Humanoid")
+					local h = m:GetAttribute("Health") or (hum and hum.Health) or 0
+					local hs = h >= 1e6 and fmt(h) or h >= 1e3 and ("%.0fk"):format(h / 1e3) or tostring(math.floor(h))
+					tags[m].bb.Adornee = part
+					tags[m].text.Text = ("%s\n%s HP  |  %d studs"):format(m.Name, hs, d)
+				end
+			end
+		end
+		for m, t in pairs(tags) do
+			if not seen[m] then
+				t.bb:Destroy()
+				if t.hl then t.hl:Destroy() end
+				tags[m] = nil
+			end
+		end
+		task.wait(0.25)
+	end
+end)
+
 local misc = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local miscSec = misc:Section({ name = "Misc", side = "left" })
 cfgToggle(miscSec, "Anti-AFK", "antiAfk")
@@ -884,6 +946,7 @@ function S.Unload()
 	setFast(false)
 	stopCharge(LP.Character and LP.Character:FindFirstChild("State"))
 	for _, c in ipairs(S.conns) do c:Disconnect() end
+	if S.esp then S.esp:Destroy() end
 	pcall(function() Library:Unload() end)
 end
 

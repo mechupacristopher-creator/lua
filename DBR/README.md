@@ -32,6 +32,9 @@ Toggle the panel with **RightControl** or the minimize button. The **UI Settings
 - Bosses: keeps distance, orbits to dodge and chains every equipped **Ki** skill (melee skills are never used)
 - Safe mode: retreats at low health and comes back when healed (sliders)
 
+**Visuals**
+- ESP for enemies and bosses (name, HP, distance)
+
 **Misc**
 - Anti-AFK, auto reconnect
 - Reloads itself after world teleports; settings are saved
