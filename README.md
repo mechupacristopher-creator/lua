@@ -24,5 +24,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Volleyball: Spike Evolved](https://www.roblox.com/games/73956715002927/) | [`VB`](VB) |
 | Eze Hub | [Illegal Soccer](https://www.roblox.com/games/126987974021910/) | [`IS`](IS) |
 | Eze Hub | [Basketball Duels](https://www.roblox.com/games/134954408729617/) | [`BD`](BD) |
+| Eze Hub | [Azure Latch](https://www.roblox.com/games/94647229517154/) | [`AL`](AL) |
+| Eze Hub | [Anime Dice](https://www.roblox.com/games/113290951185459/) | [`AD`](AD) |
 
 UI library: [`lib/eze_ui.lua`](lib) — see [`lib/README.md`](lib/README.md).

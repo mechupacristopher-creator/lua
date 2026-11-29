@@ -11,6 +11,8 @@ local GAMES = {
 	[98929893] = { "Dragon Ball Rage", "DBR/dbr_hub.lua" },
 	[2114144926] = { "Ultimate Tower Defense", "UTD/eze_hub_utd.lua" },
 	[10773229738] = { "Basketball Duels", "BD/bd_hub.lua" },
+	[6945584306] = { "Azure Latch", "AL/azurelatch_hub.lua" },
+	[10708913337] = { "Anime Dice", "AD/animedice_hub.lua" },
 }
 
 local function notify(text)
