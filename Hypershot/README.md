@@ -28,9 +28,10 @@ Toggle the panel with **RightControl**.
 
 **Skins**
 - Unlock All Skins: every skin shows up in the game's Loadout > Skins menu for all your guns and knives. Only you see them.
-- Knife Model: show a different knife in your hands (knives already loaded in the server)
+- Weapon Models: show any gun or knife in your hands (primary, secondary, knife). Visual only, your real weapon still shoots.
 
 ## Notes
 
 - Everything starts **off** and settings are saved.
 - Running the script again replaces the previous copy.
+- No spread isn't included: the server rolls the spread itself.

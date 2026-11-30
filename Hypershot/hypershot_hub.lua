@@ -38,7 +38,7 @@ local cfg = {
 	trigger = false, triggerDelay = 60, triggerRadius = 10,
 	noRecoil = false,
 	esp = false, espNames = true, espHealth = true, espDist = true,
-	unlockSkins = false, equipped = {}, knifeModel = "Off",
+	unlockSkins = false, equipped = {}, knifeModel = "Off", primaryModel = "Off", secondaryModel = "Off",
 }
 local CFG_FILE = "hypershot_hub_cfg.json"
 if type(prev) ~= "table" and isfile and isfile(CFG_FILE) then
@@ -309,14 +309,30 @@ local function cachedOnClient(name)
 	return Assets:FindFirstChild(name) ~= nil and (Bones:FindFirstChild(name) ~= nil or (w and w.VariantOf and Bones:FindFirstChild(w.VariantOf) ~= nil))
 end
 
+local WAL = require(RS.Modules.WeaponAssetsLoader)
+local function prefetch(name)
+	if name and name ~= "Off" and not cachedOnClient(name) then pcall(WAL.Prefetch, WAL, { name }) end
+end
+
+local function modelFor(name, w)
+	if w.IsMelee then return cfg.knifeModel end
+	local me = localModel()
+	if me and me:GetAttribute("Weapon2") == name then return cfg.secondaryModel end
+	return cfg.primaryModel
+end
+
 local function patchToolData(data)
 	local w = GS:GetWSettings(data.Name)
 	if not w then return nil end
 	local d = table.clone(data)
-	local melee = w.IsMelee
-	if melee and cfg.knifeModel ~= "Off" and cfg.knifeModel ~= d.Name and cachedOnClient(cfg.knifeModel) then
-		d.Name = cfg.knifeModel
-		w = GS:GetWSettings(d.Name) or w
+	local want = modelFor(data.Name, w)
+	if want ~= "Off" and want ~= d.Name then
+		if cachedOnClient(want) then
+			d.Name = want
+			w = GS:GetWSettings(d.Name) or w
+		else
+			prefetch(want)
+		end
 	end
 	local camo = cfg.unlockSkins and cfg.equipped[data.Name]
 	if camo and GunSkins[camo] and not w.NoSkin then
@@ -328,7 +344,7 @@ end
 local origEquip = rawget(VM, "Equip")
 if origEquip then
 	rawset(VM, "Equip", function(self, data, ...)
-		if alive() and (cfg.unlockSkins or cfg.knifeModel ~= "Off") and type(data) == "table" and AH:IsLocalPlayer() then
+		if alive() and type(data) == "table" and AH:IsLocalPlayer() then
 			local ok, nd = pcall(patchToolData, data)
 			if ok and nd then data = nd end
 		end
@@ -449,15 +465,24 @@ task.spawn(function()
 	end
 end)
 
-local knifeNames = {}
-for _, a in ipairs(Assets:GetChildren()) do
-	local w = GS:GetWSettings(a.Name)
-	if w and w.IsMelee and cachedOnClient(a.Name) then table.insert(knifeNames, a.Name) end
+local knifeNames, gunNames = {}, {}
+for _, m in ipairs(RS.Weapons.Modules:GetChildren()) do
+	local ok, w = pcall(GS.GetWSettings, GS, m.Name)
+	if ok and type(w) == "table" and m.Name ~= "Random" then
+		table.insert(w.IsMelee and knifeNames or gunNames, m.Name)
+	end
 end
 table.sort(knifeNames)
+table.sort(gunNames)
 table.insert(knifeNames, 1, "Off")
+table.insert(gunNames, 1, "Off")
 
 if not table.find(knifeNames, cfg.knifeModel) then cfg.knifeModel = "Off" end
+if not table.find(gunNames, cfg.primaryModel) then cfg.primaryModel = "Off" end
+if not table.find(gunNames, cfg.secondaryModel) then cfg.secondaryModel = "Off" end
+prefetch(cfg.knifeModel)
+prefetch(cfg.primaryModel)
+prefetch(cfg.secondaryModel)
 
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
 if not alive() then pcall(function() Library:Unload() end) return end
@@ -495,6 +520,7 @@ slider(tb, "Crosshair Radius (px)", "triggerRadius", 2, 40)
 tb:Label({ name = "Holds fire while a visible enemy is under your crosshair." })
 local gm = combatTab:Section({ name = "Gun Mods", side = "right" })
 toggle(gm, "No Recoil", "noRecoil", function(v) cfg.noRecoil = v pcall(applyRecoil) end)
+gm:Label({ name = "No spread isn't possible: the server rolls the spread itself." })
 
 local visTab = win:Tab({ name = "Visuals", icon = "lucide:eye" })
 local es = visTab:Section({ name = "ESP", side = "left" })
@@ -511,9 +537,14 @@ toggle(sk, "Unlock All Skins", "unlockSkins", function(v)
 	if v then pcall(injectSkins) else pcall(removeSkins) end
 end)
 sk:Label({ name = "Every skin shows up in the game's Loadout > Skins menu for all your guns and knives. Equip them there. Only you see them." })
-local kn = skTab:Section({ name = "Knife", side = "right" })
-dropdown(kn, "Knife Model", "knifeModel", knifeNames)
-kn:Label({ name = "Only knives already loaded in this server are listed. Re-run the hub after seeing more knives to get more." })
+local kn = skTab:Section({ name = "Weapon Models", side = "right" })
+local function modelDrop(name, key, items)
+	return kn:Dropdown({ name = name, items = items, default = cfg[key], Callback = function(v) cfg[key] = v prefetch(v) end })
+end
+modelDrop("Primary Model", "primaryModel", gunNames)
+modelDrop("Secondary Model", "secondaryModel", gunNames)
+modelDrop("Knife Model", "knifeModel", knifeNames)
+kn:Label({ name = "Shows any weapon in your hands. Your real weapon still does the shooting (damage, fire rate, ammo). Only you see it. Switch weapon to apply." })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local actions = miscTab:Section({ name = "Hub", side = "left" })
