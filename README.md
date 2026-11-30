@@ -26,5 +26,6 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Basketball Duels](https://www.roblox.com/games/134954408729617/) | [`BD`](BD) |
 | Eze Hub | [Azure Latch](https://www.roblox.com/games/94647229517154/) | [`AL`](AL) |
 | Eze Hub | [Anime Dice](https://www.roblox.com/games/113290951185459/) | [`AD`](AD) |
+| Eze Hub | [Hypershot](https://www.roblox.com/games/17516596118/) | [`Hypershot`](Hypershot) |
 
 UI library: [`lib/eze_ui.lua`](lib) — see [`lib/README.md`](lib/README.md).
