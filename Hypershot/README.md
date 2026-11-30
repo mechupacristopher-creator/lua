@@ -28,7 +28,7 @@ Toggle the panel with **RightControl**.
 
 **Skins**
 - Unlock All Skins: every skin shows up in the game's Loadout > Skins menu for all your guns and knives. Only you see them.
-- Weapon Models: show any gun or knife in your hands (primary, secondary, knife). Visual only, your real weapon still shoots.
+- Unlock All Weapons: every gun and knife shows as owned in the game's Loadout menu. Equip one and it shows in your hands. Visual only, your real weapon in that slot still shoots.
 
 ## Notes
 

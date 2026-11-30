@@ -38,7 +38,7 @@ local cfg = {
 	trigger = false, triggerDelay = 60, triggerRadius = 10,
 	noRecoil = false,
 	esp = false, espNames = true, espHealth = true, espDist = true,
-	unlockSkins = false, equipped = {}, knifeModel = "Off", primaryModel = "Off", secondaryModel = "Off",
+	unlockSkins = false, equipped = {}, unlockWeapons = false, slotModels = {},
 }
 local CFG_FILE = "hypershot_hub_cfg.json"
 if type(prev) ~= "table" and isfile and isfile(CFG_FILE) then
@@ -51,8 +51,10 @@ if type(prev) == "table" then
 	end
 end
 
-for k, v in pairs(cfg.equipped) do
-	if type(k) ~= "string" or type(v) ~= "string" then cfg.equipped[k] = nil end
+for _, t in ipairs({ cfg.equipped, cfg.slotModels }) do
+	for k, v in pairs(t) do
+		if type(k) ~= "string" or type(v) ~= "string" then t[k] = nil end
+	end
 end
 
 local S = { conns = {}, cfg = cfg, esp = {} }
@@ -60,7 +62,7 @@ G.EzeHS = S
 local function alive() return G.EzeHS == S end
 local function conn(c) table.insert(S.conns, c) return c end
 
-local AH, VM, EC, GS, GunSkins, Net, MenuShared, LoadoutShared
+local AH, VM, EC, GS, GunSkins, Net, MenuShared, LoadoutShared, MenuMod, WAL
 do
 	local fp = PG.FirstPersonGUI.ActionHandler
 	AH = require(fp)
@@ -69,6 +71,8 @@ do
 	GS = require(RS.Modules.GlobalStuff)
 	GunSkins = require(RS.Modules.SkinModules.SkinModule.GunSkins)
 	Net = require(RS.Modules.NetworkModule2)
+	MenuMod = require(RS.Modules.MenuMod)
+	WAL = require(RS.Modules.WeaponAssetsLoader)
 	local ml = PG.MenuUI.MenuLocal
 	MenuShared = require(ml.Shared)
 	LoadoutShared = require(ml.Loadout.LoadoutShared)
@@ -309,23 +313,26 @@ local function cachedOnClient(name)
 	return Assets:FindFirstChild(name) ~= nil and (Bones:FindFirstChild(name) ~= nil or (w and w.VariantOf and Bones:FindFirstChild(w.VariantOf) ~= nil))
 end
 
-local WAL = require(RS.Modules.WeaponAssetsLoader)
 local function prefetch(name)
 	if name and name ~= "Off" and not cachedOnClient(name) then pcall(WAL.Prefetch, WAL, { name }) end
 end
 
-local function modelFor(name, w)
-	if w.IsMelee then return cfg.knifeModel end
-	local me = localModel()
-	if me and me:GetAttribute("Weapon2") == name then return cfg.secondaryModel end
-	return cfg.primaryModel
+local function slotOf(w)
+	local map = MenuShared.WEAPON_TYPE_TO_INDEX
+	return map and w.Type and map[w.Type]
+end
+
+local function modelFor(w)
+	if not cfg.unlockWeapons then return "Off" end
+	local slot = slotOf(w)
+	return slot and cfg.slotModels[tostring(slot)] or "Off"
 end
 
 local function patchToolData(data)
 	local w = GS:GetWSettings(data.Name)
 	if not w then return nil end
 	local d = table.clone(data)
-	local want = modelFor(data.Name, w)
+	local want = modelFor(w)
 	if want ~= "Off" and want ~= d.Name then
 		if cachedOnClient(want) then
 			d.Name = want
@@ -334,7 +341,7 @@ local function patchToolData(data)
 			prefetch(want)
 		end
 	end
-	local camo = cfg.unlockSkins and cfg.equipped[data.Name]
+	local camo = cfg.unlockSkins and cfg.equipped[d.Name]
 	if camo and GunSkins[camo] and not w.NoSkin then
 		d.SkinData = { SkinName = camo }
 	end
@@ -370,6 +377,15 @@ local function carriesFake(...)
 	return false
 end
 
+S.fakeOwned = {}
+local function namesFakeWeapon(...)
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if type(v) == "string" and S.fakeOwned[v] then return true end
+	end
+	return false
+end
+
 local origFire, origInvoke, origCall = rawget(Net, "FireServer"), rawget(Net, "InvokeServer"), rawget(Net, "Call")
 local function guard(orig, onBlocked)
 	return function(self, name, ...)
@@ -386,8 +402,18 @@ local function guard(orig, onBlocked)
 			elseif name == "UnequipSkin" then
 				local weapon = ...
 				if type(weapon) == "string" then cfg.equipped[weapon] = nil end
+			elseif name == "EquipLoadout" then
+				local _, slot, weapon, uuid = ...
+				if slot ~= nil and type(weapon) == "string" then
+					if isFake(uuid) or S.fakeOwned[weapon] then
+						cfg.slotModels[tostring(slot)] = weapon
+						prefetch(weapon)
+						return onBlocked
+					end
+					cfg.slotModels[tostring(slot)] = nil
+				end
 			end
-			if carriesFake(...) then return onBlocked end
+			if carriesFake(...) or namesFakeWeapon(...) then return onBlocked end
 		end
 		return orig(self, name, ...)
 	end
@@ -403,9 +429,10 @@ local function skinWeapons()
 	local cd = MenuShared.CoreData
 	local set = {}
 	if cd then
-		for _, w in pairs(cd.Weapons or {}) do
-			if type(w) == "table" and w.Data and w.Data.ID then set[w.Data.ID] = true end
+		for id, w in pairs(cd.Weapons or {}) do
+			if not isFake(id) and type(w) == "table" and w.Data and w.Data.ID then set[w.Data.ID] = true end
 		end
+		for _, name in pairs(cfg.slotModels) do set[name] = true end
 		for name in pairs(cd.EquippedWeaponItems or {}) do set[name] = true end
 		for name in pairs(cd.Skins or {}) do set[name] = true end
 	end
@@ -458,32 +485,62 @@ local function removeSkins()
 	end
 end
 
+local allWeapons = {}
+for _, m in ipairs(RS.Weapons.Modules:GetChildren()) do
+	local ok, w = pcall(GS.GetWSettings, GS, m.Name)
+	if ok and type(w) == "table" and m.Name ~= "Random" and slotOf(w) then table.insert(allWeapons, m.Name) end
+end
+
+local function injectWeapons()
+	local cd = MenuShared.CoreData
+	if not (cd and cd.Weapons and cd.OwnedWeapons) then return end
+	local have = {}
+	for id, item in pairs(cd.Weapons) do
+		if not isFake(id) and type(item) == "table" and item.Data and item.Data.ID then have[item.Data.ID] = true end
+	end
+	local realView = setmetatable({ OwnedWeapons = have }, { __index = cd })
+	for _, name in ipairs(allWeapons) do
+		local id = FAKE .. "w-" .. name
+		local real = have[name] or (function()
+			local ok, v = pcall(MenuMod.IsWeaponUnlocked, MenuMod, name, realView, cd.Passes)
+			return ok and v
+		end)()
+		if not have[name] and not real then
+			if not cd.Weapons[id] then
+				cd.Weapons[id] = { UUID = id, Type = "Weapon", Created = { UserId = LP.UserId, TS = 0 }, Owners = {}, Data = { ID = name } }
+			end
+			S.fakeOwned[name] = true
+			cd.OwnedWeapons[name] = true
+		end
+	end
+end
+
+local function removeWeapons()
+	local cd = MenuShared.CoreData
+	if not cd then return end
+	for id in pairs(cd.Weapons or {}) do
+		if isFake(id) then cd.Weapons[id] = nil end
+	end
+	for name in pairs(S.fakeOwned) do
+		if cd.OwnedWeapons then cd.OwnedWeapons[name] = nil end
+		if cd.EquippedWeaponItems and isFake(cd.EquippedWeaponItems[name]) then cd.EquippedWeaponItems[name] = nil end
+	end
+	S.fakeOwned = {}
+end
+
 task.spawn(function()
 	while alive() do
+		if cfg.unlockWeapons then pcall(injectWeapons) end
 		if cfg.unlockSkins then pcall(injectSkins) end
 		task.wait(1)
 	end
 end)
 
-local knifeNames, gunNames = {}, {}
-for _, m in ipairs(RS.Weapons.Modules:GetChildren()) do
-	local ok, w = pcall(GS.GetWSettings, GS, m.Name)
-	if ok and type(w) == "table" and m.Name ~= "Random" then
-		table.insert(w.IsMelee and knifeNames or gunNames, m.Name)
-	end
+if cfg.unlockWeapons then
+	for _, name in pairs(cfg.slotModels) do prefetch(name) end
 end
-table.sort(knifeNames)
-table.sort(gunNames)
-table.insert(knifeNames, 1, "Off")
-table.insert(gunNames, 1, "Off")
 
-if not table.find(knifeNames, cfg.knifeModel) then cfg.knifeModel = "Off" end
-if not table.find(gunNames, cfg.primaryModel) then cfg.primaryModel = "Off" end
-if not table.find(gunNames, cfg.secondaryModel) then cfg.secondaryModel = "Off" end
-prefetch(cfg.knifeModel)
-prefetch(cfg.primaryModel)
-prefetch(cfg.secondaryModel)
-
+pcall(setthreadidentity, 8)
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
 if not alive() then pcall(function() Library:Unload() end) return end
 S.lib = Library
@@ -537,14 +594,12 @@ toggle(sk, "Unlock All Skins", "unlockSkins", function(v)
 	if v then pcall(injectSkins) else pcall(removeSkins) end
 end)
 sk:Label({ name = "Every skin shows up in the game's Loadout > Skins menu for all your guns and knives. Equip them there. Only you see them." })
-local kn = skTab:Section({ name = "Weapon Models", side = "right" })
-local function modelDrop(name, key, items)
-	return kn:Dropdown({ name = name, items = items, default = cfg[key], Callback = function(v) cfg[key] = v prefetch(v) end })
-end
-modelDrop("Primary Model", "primaryModel", gunNames)
-modelDrop("Secondary Model", "secondaryModel", gunNames)
-modelDrop("Knife Model", "knifeModel", knifeNames)
-kn:Label({ name = "Shows any weapon in your hands. Your real weapon still does the shooting (damage, fire rate, ammo). Only you see it. Switch weapon to apply." })
+local kn = skTab:Section({ name = "Weapons", side = "right" })
+toggle(kn, "Unlock All Weapons", "unlockWeapons", function(v)
+	cfg.unlockWeapons = v
+	if v then pcall(injectWeapons) else pcall(removeWeapons) end
+end)
+kn:Label({ name = "Every gun and knife shows as owned in the game's Loadout menu. Equip one there and it shows in your hands. Your real weapon in that slot still does the shooting (damage, fire rate, ammo). Only you see it." })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local actions = miscTab:Section({ name = "Hub", side = "left" })
@@ -563,6 +618,7 @@ function S.Unload()
 	if origInvoke then pcall(rawset, Net, "InvokeServer", origInvoke) end
 	if origCall then pcall(rawset, Net, "Call", origCall) end
 	pcall(removeSkins)
+	pcall(removeWeapons)
 	if fovCircle then pcall(function() fovCircle:Remove() end) end
 	pcall(function() Library:Unload() end)
 end
