@@ -110,6 +110,15 @@ do
 	end
 	if changed then save() end
 end
+
+for _, old in ipairs({ "Dungeon_-212_-278_-328", "DungeonHardcore_-212_-278_-328" }) do
+	if cfg.recordings[old] then
+		cfg.recordings.DungeonMap1 = cfg.recordings.DungeonMap1 or cfg.recordings[old]
+		cfg.recNames.DungeonMap1 = cfg.recNames.DungeonMap1 or cfg.recNames[old]
+		cfg.recordings[old], cfg.recNames[old] = nil, nil
+		save()
+	end
+end
 local function costs(t) return gameCall(function() return t:GetCashCosts() end) or {} end
 local function limitOf(t) return gameCall(function() return t:GetPlacementLimit() end) or 1 end
 local function unitName(t) return tostring(gameCall(function() return t.Name end) or t.id) end
@@ -252,6 +261,11 @@ local function itStart()
 end
 
 local function mapKey()
+
+	if G.isDungeon then
+		local i = gameCall(function() return G.Item.DungeonFloor[G.root.matchData.mapId].Index end)
+		if i then return "DungeonMap" .. math.ceil(i / 10) end
+	end
 	if G.gamemode == "InfiniteTower" then
 		local s = itStart()
 		return "InfiniteTower_" .. (s and string.format("%d_%d", math.floor(s.Position.X), math.floor(s.Position.Z)) or "?")
@@ -796,10 +810,19 @@ local function dungeonLobbyTick()
 	end
 	if not (hrp and pad) then status = "Dungeon: no teleporter found" return end
 	lastDungeonTry = os.clock()
-	fire("PlayerSelectedGamemode", cfg.dungeonHardcore and "DungeonHardcore" or "Dungeon")
-	fire("PlayerSelectedMap", sel)
+	local mode = cfg.dungeonHardcore and "DungeonHardcore" or "Dungeon"
 	hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0))
-	task.wait(2)
+	task.wait(1)
+
+	fire("PlayerSelectedMap", sel)
+	task.wait(0.5)
+	fire("PlayerSelectedGamemode", mode)
+	task.wait(1)
+	if gameCall(function() return G.data.selectedMapGamemode end) ~= mode then
+		fire("PlayerSelectedGamemode", mode)
+		task.wait(1)
+	end
+	status = "Dungeon: server mode " .. tostring(gameCall(function() return G.data.selectedMapGamemode end))
 	if hrp.Parent then hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0)) end
 	fire("PlayerQuickstartTeleport")
 	notify("Dungeon", "Entering " .. sel)
@@ -1148,6 +1171,7 @@ local editVersion = 0
 
 local function recName(key, index)
 	if cfg.recNames[key] and cfg.recNames[key] ~= "" then return cfg.recNames[key] end
+	if key:match("^DungeonMap%d+$") then return "Dungeon map " .. key:match("%d+") end
 	return (key:match("^(%a+)_") or "Classic") .. " #" .. tostring(index or "")
 end
 

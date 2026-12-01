@@ -27,6 +27,7 @@ Toggle the panel with **RightControl** (change it in the **UI Settings** tab). D
 
 **Recording**
 - Record your placements and sells per map, rename, delete
+- Dungeons: one recording per dungeon map (Dungeon map 1 = floors 1-10, map 2 = 11-20, …), shared by Normal and Hardcore
 - Edit steps without re-recording: change slot, move a placement by clicking the map, reorder, delete
 
 **Dungeon**
