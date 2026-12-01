@@ -28,4 +28,10 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Anime Dice](https://www.roblox.com/games/113290951185459/) | [`AD`](AD) |
 | Eze Hub | [Hypershot](https://www.roblox.com/games/17516596118/) | [`Hypershot`](Hypershot) |
 
+## Other games
+
+| Script | Game | Folder |
+|---|---|---|
+| Eze Hub | [Blooket](https://play.blooket.com/) (browser console script) | [`Blooket`](Blooket) |
+
 UI library: [`lib/eze_ui.lua`](lib) — see [`lib/README.md`](lib/README.md).
