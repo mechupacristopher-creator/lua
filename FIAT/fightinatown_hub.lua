@@ -1,4 +1,4 @@
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -59,6 +59,9 @@ local cfg = {
 	dashPunish = false, dashMove = "M1", dashRange = 8,
 	autoFists = false,
 	hitbox = false, hitReach = 1, hitWidth = 0.5,
+	parkour = false, parkourReach = 3, climbUp = 3,
+	wallNoLoss = false, wallInf = false,
+	esp = false, espInfo = true, espMax = 300,
 }
 pcall(function()
 	if isfile and isfile(CFG_FILE) then
@@ -307,11 +310,43 @@ local function myStart(move)
 	return s[1] or 0.2
 end
 
+local Ledge, Vault = Config.Movement.Ledge, Config.Movement.Vault
+local function setField(t, k, v)
+	if t[k] == v then return end
+	pcall(function()
+		local frozen = table.isfrozen(t)
+		if frozen then setreadonly(t, false) end
+		t[k] = v
+		if frozen then setreadonly(t, true) end
+	end)
+end
+local PK = G.EzeFiatParkour or { Ledge.Range, Ledge.ReachUp, Ledge.ReachUpFalling, Vault.EarlyStart }
+G.EzeFiatParkour = PK
+local WR = Config.Movement.WallRun
+local WB = G.EzeFiatWall or { WR.SpeedLoss, WR.ClimbCost, WR.MaxTime }
+G.EzeFiatWall = WB
+local function applyWall()
+	setField(WR, "SpeedLoss", cfg.wallNoLoss and 0 or WB[1])
+	setField(WR, "ClimbCost", cfg.wallNoLoss and 0 or WB[2])
+	setField(WR, "MaxTime", cfg.wallInf and 1e6 or WB[3])
+end
+
+local function applyParkour()
+	local x = cfg.parkour and cfg.parkourReach or 0
+	setField(Ledge, "Range", PK[1] + x)
+	local up = cfg.parkour and cfg.climbUp or 0
+	setField(Ledge, "ReachUp", PK[2] + up)
+	setField(Ledge, "ReachUpFalling", PK[3] + up)
+	setField(Vault, "EarlyStart", PK[4] + x * 0.12)
+end
+
 local BASE_REACH, BASE_RADIUS = G.EzeFiatBase[1], G.EzeFiatBase[2]
 local function applyHitbox()
 	setCombat(BASE_REACH + (cfg.hitbox and cfg.hitReach or 0), BASE_RADIUS + (cfg.hitbox and cfg.hitWidth or 0))
 end
 applyHitbox()
+applyParkour()
+applyWall()
 
 local function hitReach()
 	return REACH + 1.2
@@ -359,6 +394,71 @@ local function onHit(d)
 		end
 	end
 end
+
+local espRoot = Instance.new("Folder")
+espRoot.Name = "EzeFiatESP"
+espRoot.Parent = (gethui and gethui()) or game:GetService("CoreGui")
+S.espRoot = espRoot
+local espItems = {}
+local function clearEsp(plr)
+	local e = espItems[plr]
+	if e then e.hl:Destroy() e.bb:Destroy() espItems[plr] = nil end
+end
+local function espFor(plr, char)
+	local e = espItems[plr]
+	if e and e.char == char then return e end
+	clearEsp(plr)
+	local hl = Instance.new("Highlight")
+	hl.FillTransparency = 0.75
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Adornee = char
+	hl.Parent = espRoot
+	local bb = Instance.new("BillboardGui")
+	bb.Size = UDim2.fromOffset(200, 34)
+	bb.StudsOffset = Vector3.new(0, 3.4, 0)
+	bb.AlwaysOnTop = true
+	bb.Adornee = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+	bb.Parent = espRoot
+	local t = Instance.new("TextLabel")
+	t.BackgroundTransparency = 1
+	t.Size = UDim2.fromScale(1, 1)
+	t.Font = Enum.Font.GothamBold
+	t.TextSize = 12
+	t.TextStrokeTransparency = 0.4
+	t.TextColor3 = Color3.new(1, 1, 1)
+	t.Parent = bb
+	e = { hl = hl, bb = bb, text = t, char = char }
+	espItems[plr] = e
+	return e
+end
+task.spawn(function()
+	while alive() do
+		local me = myRoot()
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local char = plr ~= LP and plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			local dist = (me and hrp) and (hrp.Position - me.Position).Magnitude or math.huge
+			if cfg.esp and hum and hum.Health > 0 and hrp and dist <= cfg.espMax then
+				local e = espFor(plr, char)
+				local hp = hum.Health / math.max(hum.MaxHealth, 1)
+				local col = Color3.fromHSV(0.33 * hp, 0.85, 1)
+				e.hl.FillColor, e.hl.OutlineColor = col, col
+				e.bb.Enabled = cfg.espInfo
+				if cfg.espInfo then
+					local style = PlayerData and select(2, pcall(PlayerData.get, plr, "Style"))
+					e.text.Text = string.format("%s  %d HP  %dm\n%s", plr.DisplayName, math.floor(hum.Health), math.floor(dist), type(style) == "string" and style or "")
+					e.text.TextColor3 = col
+				end
+			else
+				clearEsp(plr)
+			end
+		end
+		for plr in pairs(espItems) do if plr.Parent ~= Players then clearEsp(plr) end end
+		task.wait(0.2)
+	end
+end)
 
 task.spawn(function()
 	while alive() do
@@ -413,11 +513,27 @@ dropdown(psec, "Dash Punish Attack", "dashMove", { "M1", "Heavy" })
 slider(psec, "Dash Punish Range (studs)", "dashRange", 5, 14)
 toggle(psec, "Keep Fists Out", "autoFists")
 
+local msec = tab:Section({ name = "Parkour", side = "right" })
+msec:Toggle({ name = "Parkour Reach", default = cfg.parkour, Callback = function(v) cfg.parkour = v applyParkour() save() end })
+msec:Slider({ name = "Extra Reach (studs)", min = 0.5, max = 6, default = cfg.parkourReach, decimals = 1, Callback = function(v) cfg.parkourReach = v applyParkour() save() end })
+msec:Slider({ name = "Climb Height (studs)", min = 0, max = 8, default = cfg.climbUp, decimals = 1, Callback = function(v) cfg.climbUp = v applyParkour() save() end })
+msec:Label({ name = "Press space in the air near a ledge: grabs from farther and higher." })
+msec:Toggle({ name = "No Wall Run Speed Loss", default = cfg.wallNoLoss, Callback = function(v) cfg.wallNoLoss = v applyWall() save() end })
+msec:Toggle({ name = "Infinite Wall Run", default = cfg.wallInf, Callback = function(v) cfg.wallInf = v applyWall() save() end })
+msec:Label({ name = "Look up while wall running to climb the wall." })
+
 local hsec = tab:Section({ name = "Hitbox", side = "left" })
 hsec:Toggle({ name = "Hitbox Extender", default = cfg.hitbox, Callback = function(v) cfg.hitbox = v applyHitbox() save() end })
 hsec:Slider({ name = "Extra Reach (studs)", min = 0, max = 3, default = cfg.hitReach, decimals = 1, Callback = function(v) cfg.hitReach = v applyHitbox() save() end })
 hsec:Slider({ name = "Extra Width (studs)", min = 0, max = 2, default = cfg.hitWidth, decimals = 1, Callback = function(v) cfg.hitWidth = v applyHitbox() save() end })
 psec:Label({ name = "Fists must be out (key 1). Perfect dodge stuns the attacker " .. SLIP_STUN .. "s." })
+
+local vtab = win:Tab({ name = "Visuals", icon = "lucide:eye" })
+local esec = vtab:Section({ name = "ESP", side = "left" })
+toggle(esec, "Player ESP", "esp")
+toggle(esec, "Show Name / HP / Distance / Style", "espInfo")
+slider(esec, "Max Distance", "espMax", 50, 1000)
+esec:Label({ name = "Color goes green to red with health." })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local hub = miscTab:Section({ name = "Hub", side = "left" })
@@ -428,7 +544,12 @@ function S.Unload()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	S.unlisten, S.conns = {}, {}
 	faceTarget = nil
+	pcall(function() S.espRoot:Destroy() end)
 	setCombat(BASE_REACH, BASE_RADIUS)
+	cfg.parkour = false
+	applyParkour()
+	cfg.wallNoLoss, cfg.wallInf = false, false
+	applyWall()
 	if G.EzeFiat == S then G.EzeFiat = nil end
 	pcall(function() Library:Unload() end)
 end

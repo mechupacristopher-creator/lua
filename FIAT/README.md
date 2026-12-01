@@ -23,6 +23,14 @@ Toggle the panel with **RightControl**. Fists must be out (key 1) for the combat
 - Auto Hit Wasted Dashes: hits enemies right after their dash ends, only if they land in reach
 - Keep Fists Out
 
+**Parkour**
+- Parkour Reach: ledge grabs and vaults trigger from farther away
+- Climb Height: grab ledges higher above you
+- No Wall Run Speed Loss / Infinite Wall Run (look up to climb walls)
+
+**Visuals**
+- Player ESP with health-colored outline and name / HP / distance / style tag
+
 **Hitbox**
 - Hitbox Extender with extra reach / width sliders
 
