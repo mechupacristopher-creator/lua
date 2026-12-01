@@ -1,4 +1,4 @@
-local VERSION = "1.2.0"
+local VERSION = "1.3.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -61,6 +61,7 @@ local cfg = {
 	hitbox = false, hitReach = 1, hitWidth = 0.5,
 	parkour = false, parkourReach = 3, climbUp = 3,
 	wallNoLoss = false, wallInf = false,
+	noCooldowns = false, noLandLock = false, longSlide = false, noFallRagdoll = false,
 	esp = false, espInfo = true, espMax = 300,
 }
 pcall(function()
@@ -331,6 +332,27 @@ local function applyWall()
 	setField(WR, "MaxTime", cfg.wallInf and 1e6 or WB[3])
 end
 
+local MV = Config.Movement
+local MOVES = {
+	noCooldowns = { { MV.Vault, "Cooldown", 0 }, { MV.Ledge, "Cooldown", 0 }, { MV.WallRun, "Cooldown", 0 }, { MV.Slide, "Cooldown", 0 }, { MV.Jump, "Cooldown", 0 } },
+	noLandLock = { { MV.HardLanding, "Lock", 0 }, { MV.HardLanding, "Height", 1e6 } },
+	longSlide = { { MV.Slide, "MaxTime", 1e6 }, { MV.Slide, "Friction", 1 } },
+	noFallRagdoll = { { MV.FallDamage, "RagdollHeight", 1e6 } },
+}
+local MB = G.EzeFiatMoves or {}
+G.EzeFiatMoves = MB
+for key, list in pairs(MOVES) do
+	MB[key] = MB[key] or {}
+	for i, e in ipairs(list) do
+		if MB[key][i] == nil then MB[key][i] = e[1][e[2]] end
+	end
+end
+local function applyMoves()
+	for key, list in pairs(MOVES) do
+		for i, e in ipairs(list) do setField(e[1], e[2], cfg[key] and e[3] or MB[key][i]) end
+	end
+end
+
 local function applyParkour()
 	local x = cfg.parkour and cfg.parkourReach or 0
 	setField(Ledge, "Range", PK[1] + x)
@@ -347,6 +369,7 @@ end
 applyHitbox()
 applyParkour()
 applyWall()
+applyMoves()
 
 local function hitReach()
 	return REACH + 1.2
@@ -515,12 +538,16 @@ toggle(psec, "Keep Fists Out", "autoFists")
 
 local msec = tab:Section({ name = "Parkour", side = "right" })
 msec:Toggle({ name = "Parkour Reach", default = cfg.parkour, Callback = function(v) cfg.parkour = v applyParkour() save() end })
-msec:Slider({ name = "Extra Reach (studs)", min = 0.5, max = 6, default = cfg.parkourReach, decimals = 1, Callback = function(v) cfg.parkourReach = v applyParkour() save() end })
-msec:Slider({ name = "Climb Height (studs)", min = 0, max = 8, default = cfg.climbUp, decimals = 1, Callback = function(v) cfg.climbUp = v applyParkour() save() end })
+msec:Slider({ name = "Extra Reach (studs)", min = 0.5, max = 100, default = cfg.parkourReach, decimals = 1, Callback = function(v) cfg.parkourReach = v applyParkour() save() end })
+msec:Slider({ name = "Climb Height (studs)", min = 0, max = 100, default = cfg.climbUp, decimals = 1, Callback = function(v) cfg.climbUp = v applyParkour() save() end })
 msec:Label({ name = "Press space in the air near a ledge: grabs from farther and higher." })
 msec:Toggle({ name = "No Wall Run Speed Loss", default = cfg.wallNoLoss, Callback = function(v) cfg.wallNoLoss = v applyWall() save() end })
 msec:Toggle({ name = "Infinite Wall Run", default = cfg.wallInf, Callback = function(v) cfg.wallInf = v applyWall() save() end })
 msec:Label({ name = "Look up while wall running to climb the wall." })
+msec:Toggle({ name = "No Parkour Cooldowns", default = cfg.noCooldowns, Callback = function(v) cfg.noCooldowns = v applyMoves() save() end })
+msec:Toggle({ name = "No Hard Landing Lock", default = cfg.noLandLock, Callback = function(v) cfg.noLandLock = v applyMoves() save() end })
+msec:Toggle({ name = "Endless Slide", default = cfg.longSlide, Callback = function(v) cfg.longSlide = v applyMoves() save() end })
+msec:Toggle({ name = "No Fall Ragdoll", default = cfg.noFallRagdoll, Callback = function(v) cfg.noFallRagdoll = v applyMoves() save() end })
 
 local hsec = tab:Section({ name = "Hitbox", side = "left" })
 hsec:Toggle({ name = "Hitbox Extender", default = cfg.hitbox, Callback = function(v) cfg.hitbox = v applyHitbox() save() end })
@@ -550,6 +577,8 @@ function S.Unload()
 	applyParkour()
 	cfg.wallNoLoss, cfg.wallInf = false, false
 	applyWall()
+	cfg.noCooldowns, cfg.noLandLock, cfg.longSlide, cfg.noFallRagdoll = false, false, false, false
+	applyMoves()
 	if G.EzeFiat == S then G.EzeFiat = nil end
 	pcall(function() Library:Unload() end)
 end

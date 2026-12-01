@@ -27,6 +27,10 @@ Toggle the panel with **RightControl**. Fists must be out (key 1) for the combat
 - Parkour Reach: ledge grabs and vaults trigger from farther away
 - Climb Height: grab ledges higher above you
 - No Wall Run Speed Loss / Infinite Wall Run (look up to climb walls)
+- No Parkour Cooldowns (vault, ledge, wall run, slide, jump)
+- No Hard Landing Lock
+- Endless Slide
+- No Fall Ragdoll
 
 **Visuals**
 - Player ESP with health-colored outline and name / HP / distance / style tag
