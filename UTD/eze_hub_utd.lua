@@ -398,6 +398,8 @@ end
 
 local recording, recSteps, entToStep, recKey = false, {}, {}, nil
 
+local inserting, onInsertPlace
+
 local function saveRecording()
 	if not recKey then return 0 end
 	local clean, remap = {}, {}
@@ -454,11 +456,12 @@ end
 
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-	if alive and recording and not checkcaller() and getnamecallmethod() == "FireServer"
-		and (self == Net.PlayerPlaceTower or self == Net.PlayerSellTower) then
+	if alive and not checkcaller() and getnamecallmethod() == "FireServer"
+		and ((recording and (self == Net.PlayerPlaceTower or self == Net.PlayerSellTower)) or (inserting and self == Net.PlayerPlaceTower)) then
 		local args = { ... }
+		local isRec = recording
 		task.spawn(function()
-			local ok, e = pcall(recordCall, self, args)
+			local ok, e = pcall(isRec and recordCall or onInsertPlace, isRec and self or args, args)
 			if not ok then getgenv().TD_LASTERR = "recording: " .. tostring(e) end
 		end)
 	end
@@ -478,6 +481,7 @@ local function replayTick()
 
 	if not findEntities() then status = "Reading game towers…" return end
 	if s.t == "place" then
+		if replay.ents[replay.i] and myTowers()[replay.ents[replay.i]] then nextStep() return end
 		local t = stepTower(s)
 		if not t then nextStep() return end
 		local id = t.id
@@ -1298,12 +1302,53 @@ bind(UIS.InputBegan:Connect(function(input, processed)
 	end
 end))
 
+local function armInsert(key, at)
+	if inserting and inserting.key == key and inserting.at == at then
+		inserting = nil
+		notify("Add step", "Cancelled")
+	else
+		inserting = { key = key, at = at }
+		notify("Add step", "Place the unit in-game now: it becomes step " .. at)
+	end
+	editVersion += 1
+end
+
+onInsertPlace = function(args)
+	fixIdentity()
+	local ins = inserting
+	local id, pos, rot = args[1], args[2], args[3]
+	if not ins or typeof(pos) ~= "Vector3" then return end
+	local steps = cfg.recordings[ins.key]
+	if not steps then inserting = nil return end
+	local beforeCount, beforeTowers = countPlaced(id), myTowers()
+	if not waitCountUp(id, beforeCount, 2) then notify("Add step", "That placement failed, place it again") return end
+	if inserting ~= ins then return end
+	inserting = nil
+	local at = math.clamp(ins.at, 1, #steps + 1)
+	table.insert(steps, at, { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 })
+	for j, st in ipairs(steps) do if j ~= at and st.ref and st.ref >= at then st.ref += 1 end end
+	if ins.key == mapKey() then
+
+		local ents = {}
+		for k, v in pairs(replay.ents) do ents[k >= at and k + 1 or k] = v end
+		replay.ents = ents
+		if at < replay.i then replay.i += 1 end
+		task.spawn(function()
+			local eid = waitNewTower(id, beforeTowers, 300)
+			if eid then replay.ents[at] = eid end
+		end)
+	end
+	edited()
+	local t = slotOf(id) and equipped()[slotOf(id)]
+	notify("Step added", string.format("%d. %s", at, t and unitName(t) or tostring(id)))
+end
+
 local stepsSig
 local function renderSteps()
 	local key = editKey or mapKey()
 	local live = recording and key == recKey
 	local steps = live and recSteps or cfg.recordings[key]
-	local sig = key .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion
+	local sig = key .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion .. tostring(inMatch())
 	if sig == stepsSig then return end
 	stepsSig = sig
 	editTitle.Text = "STEPS · " .. string.upper(recName(key, "")) .. (live and "  (recording)" or "")
@@ -1312,6 +1357,7 @@ local function renderSteps()
 		text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "No steps", TextSize = 11, TextColor3 = C.mute })
 		return
 	end
+	local canInsert = not live and inMatch() and key == mapKey()
 	for i, s in ipairs(steps) do
 		if i > 60 then
 			text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "… and " .. (#steps - 60) .. " more", TextSize = 11, TextColor3 = C.mute })
@@ -1324,22 +1370,30 @@ local function renderSteps()
 		local active = cfg.mode == "recorded" and not live and key == mapKey() and i == replay.i
 		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = active and C.hover or C.bg, BackgroundTransparency = active and 0 or 1 }, stepsList)
 		round(row, 5)
-		text(row, { Size = UDim2.new(1, live and -10 or -142, 1, 0), Position = UDim2.fromOffset(6, 0), Text = string.format("%s%d.  %s", active and "▶  " or "", i, what), TextSize = 11, TextColor3 = active and C.accent2 or C.sub, Font = active and BOLD or FONT, TextTruncate = Enum.TextTruncate.AtEnd })
+		text(row, { Size = UDim2.new(1, live and -10 or -172, 1, 0), Position = UDim2.fromOffset(6, 0), Text = string.format("%s%d.  %s", active and "▶  " or "", i, what), TextSize = 11, TextColor3 = active and C.accent2 or C.sub, Font = active and BOLD or FONT, TextTruncate = Enum.TextTruncate.AtEnd })
 		if not live and place then
-			local slotBtn = smallButton(row, "S" .. tostring(s.slot or "?"), nil, -134, function()
+			local slotBtn = smallButton(row, "S" .. tostring(s.slot or "?"), nil, -164, function()
 				local slots = 0
 				for k in pairs(equipped()) do slots = math.max(slots, k) end
 				s.slot = (s.slot or 0) % math.max(slots, 7) + 1
 				edited()
 			end)
 			slotBtn.Size = UDim2.fromOffset(30, 20)
-			smallButton(row, "📍", moving == s and C.accent or nil, -100, function() setMoving(moving ~= s and s or nil) end)
+			smallButton(row, "📍", moving == s and C.accent or nil, -130, function() setMoving(moving ~= s and s or nil) end)
 		end
 		if not live then
+			if canInsert then
+				smallButton(row, "+", (inserting and inserting.at == i + 1) and C.accent or nil, -104, function() armInsert(key, i + 1) end)
+			end
 			smallButton(row, "↑", nil, -78, function() swapSteps(steps, i, i - 1) edited() end)
 			smallButton(row, "↓", nil, -52, function() swapSteps(steps, i, i + 1) edited() end)
 			smallButton(row, "✕", nil, -26, function() deleteStep(steps, i) edited() end)
 		end
+	end
+	if canInsert then
+		local atEnd = #steps + 1
+		local armed = inserting and inserting.at == atEnd
+		button(stepsList, armed and "Place the unit in-game now · click to cancel" or "+  Add a step at the end", armed and "primary" or "normal", function() armInsert(key, atEnd) end)
 	end
 end
 

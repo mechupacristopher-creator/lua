@@ -29,6 +29,7 @@ Toggle the panel with **RightControl** (change it in the **UI Settings** tab). D
 - Record your placements and sells per map, rename, delete
 - Dungeons: one recording per dungeon map (Dungeon map 1 = floors 1-10, map 2 = 11-20, …), shared by Normal and Hardcore
 - Edit steps without re-recording: change slot, move a placement by clicking the map, reorder, delete
+- Add a step with **+**: press it, place the unit in-game, and that placement is inserted into the macro
 
 **Dungeon**
 - Auto Farm Dungeon (Hardcore switch, on by default; off plays Normal): enters from the lobby, climbs floors with Replay, and after the floor you pick ("Reset after floor", default 20) goes back to the lobby, claims the reward pool and starts again from Floor 1
