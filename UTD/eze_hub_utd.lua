@@ -27,12 +27,12 @@ local cfg = {
 	endAction = "replay",
 	unknownMap = "auto",
 	autoCards = true,
+	autoDungeon = false,
+	dungeonStop = 20,
 	autoAbility = true,
 	autoFish = false,
 	infTower = false,
 	autoBounty = false,
-	halloween = false,
-	halloweenDiff = "Normal",
 	autoGolden = true,
 	autoShenron = true,
 	cardOrder = {},
@@ -437,34 +437,6 @@ local function recordCall(remote, args)
 	end
 end
 
-local lastHalloweenTry, halloweenPad = 0, 0
-
-local function halloweenPads()
-	local area = workspace.Lobby:FindFirstChild("HalloweenEventLobby")
-	local folder = area and area:FindFirstChild("EventTeleporters")
-	local pads = {}
-	for _, t in ipairs(folder and folder:GetChildren() or {}) do
-		local diff = t:FindFirstChild("Difficulty", true)
-		local hitbox = t:FindFirstChild("hitbox", true)
-		if hitbox and diff and diff:IsA("TextLabel") and diff.Text == cfg.halloweenDiff then table.insert(pads, hitbox) end
-	end
-	table.sort(pads, function(a, b) return a:GetFullName() < b:GetFullName() end)
-	return pads
-end
-
-local function halloweenTick()
-	local pads = halloweenPads()
-	if #pads == 0 then status = "Halloween: no " .. cfg.halloweenDiff .. " bubbles in this lobby" return end
-	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
-	status = string.format("Halloween %s: waiting for teleport…", cfg.halloweenDiff)
-	if os.clock() - lastHalloweenTry < 20 then return end
-	lastHalloweenTry = os.clock()
-	halloweenPad = halloweenPad % #pads + 1
-	hrp.CFrame = pads[halloweenPad].CFrame
-	notify("Halloween", string.format("Bubble %s %d/%d", cfg.halloweenDiff, halloweenPad, #pads))
-end
-
 local oldNamecall
 oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 	if alive and recording and not checkcaller() and getnamecallmethod() == "FireServer"
@@ -794,6 +766,44 @@ local function dragoAutoTick()
 	end
 end
 
+local function floorIndex(id) return id and gameCall(function() return G.Item.DungeonFloor[id].Index end) end
+local function dungeonFloor()
+	return floorIndex(gameCall(function() return G.root.matchData.mapId end)) or gameCall(function() return G.matchMap.Index end)
+end
+local lastDungeonTry, lastDungeonClaim = 0, 0
+local function dungeonLobbyTick()
+	if (gameCall(function() return G.data.level end) or 0) < 70 then status = "Dungeon: needs level 70" return end
+	local sel = gameCall(function() return G.data.selectedFloorId end) or "Floor1"
+
+	if (floorIndex(sel) or 1) > cfg.dungeonStop or gameCall(function() return G.data.hasClearedFloor40 end) then
+		status = "Dungeon: claiming rewards → Floor 1"
+		if os.clock() - lastDungeonClaim > 8 then
+			lastDungeonClaim = os.clock()
+			fire("PlayerClaimDungeonReward")
+			notify("Dungeon", "Rewards claimed, run reset to Floor 1")
+		end
+		return
+	end
+	status = string.format("Dungeon: entering %s (reset after %d)", sel, cfg.dungeonStop)
+	if os.clock() - lastDungeonTry < 30 then return end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	local folder = workspace.Lobby:FindFirstChild("DungeonLobby") and workspace.Lobby.DungeonLobby:FindFirstChild("DungeonTeleporters")
+	local pad
+	for _, t in ipairs(folder and folder:GetChildren() or {}) do
+		local c, st = t:FindFirstChild("DungeonCollider"), t:FindFirstChild("Status", true)
+		if c and (not pad or (st and st.Text:match("^0/"))) then pad = c end
+	end
+	if not (hrp and pad) then status = "Dungeon: no teleporter found" return end
+	lastDungeonTry = os.clock()
+	fire("PlayerSelectedGamemode", "DungeonHardcore")
+	fire("PlayerSelectedMap", sel)
+	hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0))
+	task.wait(2)
+	if hrp.Parent then hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0)) end
+	fire("PlayerQuickstartTeleport")
+	notify("Dungeon", "Entering " .. sel)
+end
+
 local lastSpeedTry = 0
 local function speedTick()
 	if os.clock() - lastSpeedTry < 5 then return end
@@ -835,7 +845,7 @@ local function step()
 	if not inMatch() then
 		if cfg.autoBounty then bountyLobbyTick()
 		elseif claimBounty() then return
-		elseif cfg.halloween then halloweenTick()
+		elseif cfg.autoDungeon then dungeonLobbyTick()
 		else status = "In lobby: join a match" end
 		return
 	end
@@ -857,6 +867,11 @@ local function step()
 		stopRecording()
 
 		local action = (bountyActive() or onBountyMap()) and "lobby" or cfg.endAction
+
+		if cfg.autoDungeon and G.isDungeon then
+			local won = gameCall(function() return G.root.roundStats.health > 0 end)
+			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "replay" or "lobby"
+		end
 
 		local roundOver = gameCall(function() return G.mainGui.MainFrames.RoundOver end)
 		if action == "next" and roundOver and roundOver.Visible and not (roundOver:FindFirstChild("Next") and roundOver.Next.Visible) then
@@ -957,7 +972,7 @@ local window = Library:window({ name = "Eze Hub" })
 local screen = guiParent:FindFirstChild("MonolithUI")
 
 local function addTab(name, _, order)
-	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Halloween = "lucide:ghost", Settings = "lucide:settings" }
+	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Settings = "lucide:settings" }
 	return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
 end
 local function clearPage(page)
@@ -1303,10 +1318,27 @@ local function renderSteps()
 	end
 end
 
-local cardsPage = addTab("Cards", "🃏", 4)
+local dungeonPage = addTab("Dungeon", "⚔", 4)
+local dungeonFloorL, dungeonPoolL
+do
+	local farm = dungeonPage.tab:Section({ name = "Auto Farm Dungeon", side = "left" })
+	farm.elements.LayoutOrder = 1
+	table.insert(dungeonPage.wrappers, farm.elements)
+	toggle(farm.elements, "Auto Farm Dungeon", "Enters Hardcore dungeon from the lobby and climbs floors", "autoDungeon")
+	farm:Slider({ name = "Reset after floor", min = 1, max = 40, default = cfg.dungeonStop, decimals = 0, NoSave = true, Callback = function(v)
+		cfg.dungeonStop = math.floor(v) save()
+	end })
+	toggle(farm.elements, "Auto pick cards", "Votes for the highest-priority card (order in the Cards tab)", "autoCards")
+	hint(farm.elements, "After clearing the reset floor it returns to the lobby, claims the reward pool (back to Floor 1) and starts again. Always Hardcore: losing a floor sends you back to Floor 1 and wipes the pool, then it starts again.")
+
+	local info = section(dungeonPage, "Run", 2)
+	dungeonFloorL = infoRow(info, "Floor")
+	dungeonPoolL = infoRow(info, "Rubies in pool")
+end
+
+local cardsPage = addTab("Cards", "🃏", 5)
 do
 	local card = section(cardsPage, "Dungeon cards", 1)
-	toggle(card, "Auto pick cards", "In Dungeons, votes for the highest-priority card", "autoCards")
 	hint(card, "Of the 3 cards offered, votes for the one highest in the list. Use ↑ ↓ to reorder.")
 
 	local tableCard = section(cardsPage, "Priority list", 2)
@@ -1349,15 +1381,7 @@ do
 	end)
 end
 
-local halloweenPage = addTab("Halloween", "🎃", 5)
-do
-	local card = section(halloweenPage, "Farm Halloween", 1)
-	toggle(card, "Farm Halloween", "In the lobby, steps into an event bubble and waits for the teleport", "halloween")
-	segmented(card, "Difficulty", "Which bubbles to use.", "halloweenDiff", { { "Normal", "🎃  Normal" }, { "Hard", "💀  Hard" } })
-	hint(card, "The game only allows 4 Replays per server on this map: after that the macro returns to the lobby and joins again. If no teleport in 20 s, it tries the next bubble.")
-end
-
-local settingsPage = addTab("Settings", "⚙", 6)
+local settingsPage = addTab("Settings", "⚙", 7)
 local runtimeL, matchesL
 do
 	local card = section(settingsPage, "Session", 1)
@@ -1412,6 +1436,8 @@ local function refresh()
 	local t = math.floor(os.clock() - startTime)
 	runtimeL.Text = string.format("%d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
 	matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
+	dungeonFloorL.Text = string.format("%s / reset after %d", tostring(G.isDungeon and dungeonFloor() or floorIndex(gameCall(function() return G.data.selectedFloorId end)) or "—"), cfg.dungeonStop)
+	dungeonPoolL.Text = tostring(gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) or 0)
 end
 
 getgenv().TD_UNLOAD = function()

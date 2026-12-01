@@ -29,11 +29,14 @@ Toggle the panel with **RightControl** (change it in the **UI Settings** tab). D
 - Record your placements and sells per map, rename, delete
 - Edit steps without re-recording: change slot, move a placement by clicking the map, reorder, delete
 
-**Cards**
-- Auto pick dungeon cards with an editable priority list
+**Dungeon**
+- Auto Farm Dungeon (Hardcore): enters from the lobby, climbs floors with Replay, and after the floor you pick ("Reset after floor", default 20) goes back to the lobby, claims the reward pool and starts again from Floor 1
+- Losing a floor also goes back to the lobby and starts a new run
+- Auto pick dungeon cards
+- Shows the current floor and the rubies in the pool
 
-**Halloween**
-- Re-enters the Halloween event map from the lobby (Normal or Hard bubbles)
+**Cards**
+- Editable priority list for dungeon cards
 
 ## Notes
 
