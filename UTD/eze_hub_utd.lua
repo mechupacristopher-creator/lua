@@ -28,6 +28,7 @@ local cfg = {
 	unknownMap = "auto",
 	autoCards = true,
 	autoDungeon = false,
+	dungeonHardcore = true,
 	dungeonStop = 20,
 	autoAbility = true,
 	autoFish = false,
@@ -795,7 +796,7 @@ local function dungeonLobbyTick()
 	end
 	if not (hrp and pad) then status = "Dungeon: no teleporter found" return end
 	lastDungeonTry = os.clock()
-	fire("PlayerSelectedGamemode", "DungeonHardcore")
+	fire("PlayerSelectedGamemode", cfg.dungeonHardcore and "DungeonHardcore" or "Dungeon")
 	fire("PlayerSelectedMap", sel)
 	hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0))
 	task.wait(2)
@@ -1324,12 +1325,13 @@ do
 	local farm = dungeonPage.tab:Section({ name = "Auto Farm Dungeon", side = "left" })
 	farm.elements.LayoutOrder = 1
 	table.insert(dungeonPage.wrappers, farm.elements)
-	toggle(farm.elements, "Auto Farm Dungeon", "Enters Hardcore dungeon from the lobby and climbs floors", "autoDungeon")
+	toggle(farm.elements, "Auto Farm Dungeon", "Enters the dungeon from the lobby and climbs floors", "autoDungeon")
+	toggle(farm.elements, "Hardcore", "On: Hardcore runs. Off: Normal runs", "dungeonHardcore")
 	farm:Slider({ name = "Reset after floor", min = 1, max = 40, default = cfg.dungeonStop, decimals = 0, NoSave = true, Callback = function(v)
 		cfg.dungeonStop = math.floor(v) save()
 	end })
 	toggle(farm.elements, "Auto pick cards", "Votes for the highest-priority card (order in the Cards tab)", "autoCards")
-	hint(farm.elements, "After clearing the reset floor it returns to the lobby, claims the reward pool (back to Floor 1) and starts again. Always Hardcore: losing a floor sends you back to Floor 1 and wipes the pool, then it starts again.")
+	hint(farm.elements, "After clearing the reset floor it returns to the lobby, claims the reward pool (back to Floor 1) and starts again. Losing goes back to the lobby: in Hardcore the run restarts at Floor 1 with an empty pool, in Normal it retries from your checkpoint.")
 
 	local info = section(dungeonPage, "Run", 2)
 	dungeonFloorL = infoRow(info, "Floor")

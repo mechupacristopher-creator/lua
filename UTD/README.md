@@ -30,8 +30,8 @@ Toggle the panel with **RightControl** (change it in the **UI Settings** tab). D
 - Edit steps without re-recording: change slot, move a placement by clicking the map, reorder, delete
 
 **Dungeon**
-- Auto Farm Dungeon (Hardcore): enters from the lobby, climbs floors with Replay, and after the floor you pick ("Reset after floor", default 20) goes back to the lobby, claims the reward pool and starts again from Floor 1
-- Losing a floor also goes back to the lobby and starts a new run
+- Auto Farm Dungeon (Hardcore switch, on by default; off plays Normal): enters from the lobby, climbs floors with Replay, and after the floor you pick ("Reset after floor", default 20) goes back to the lobby, claims the reward pool and starts again from Floor 1
+- Losing a floor also goes back to the lobby: Hardcore restarts at Floor 1, Normal retries from the checkpoint
 - Auto pick dungeon cards
 - Shows the current floor and the rubies in the pool
 
