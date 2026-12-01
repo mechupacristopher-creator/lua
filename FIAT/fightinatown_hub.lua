@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -27,6 +27,7 @@ local Packets = req(Shared:WaitForChild("Packets"))
 local PlayerData = req(Shared:WaitForChild("PlayerData"))
 local Combat = req(Ctl:WaitForChild("CombatController"))
 local Rep = req(Ctl:WaitForChild("CharacterReplicationController"))
+local Move = req(Ctl:WaitForChild("MovementController"))
 if not (Config and Styles and Packets and Combat and Rep) then
 	warn("[Eze Hub] fight in a town modules not found")
 	return
@@ -133,7 +134,7 @@ local function threatened(id, mv)
 	if not me or not p then return false, "no pos" end
 	if math.abs(p.Y - me.Position.Y) > 6 then return false, "height" end
 	local hit = mv and mv.hit
-	local reach = REACH + 3.5 + (hit and hit.longer or 0)
+	local reach = REACH + 5.5 + (hit and hit.longer or 0)
 	local l = mv and mv.lunge
 	if l then reach += (l.speed or 0) * (l.time or 0) end
 	local dist = distTo(id)
@@ -188,6 +189,17 @@ local function dodgeWay(id, mv)
 		if s > score then best, score = way, s end
 	end
 	return best
+end
+
+local function blockReason()
+	if not Combat.isFighting() then return "fists away" end
+	local mode = Move and select(2, pcall(Move.getMode))
+	if type(mode) == "string" and mode ~= "Normal" then return "mode " .. mode end
+	if Move and not select(2, pcall(Move.isGrounded)) then return "in air" end
+	local st = state().stunned
+	if st == true or (type(st) == "number" and st > 0) then return "stunned" end
+	if not Combat.canAct() then return "menu/other" end
+	return nil
 end
 
 local function weave(way)
@@ -246,7 +258,12 @@ local function scheduleDodges(id, starts, mv)
 				else note(id .. " skip: cooldown " .. string.format("%.2f", cd)) end
 				return
 			end
-			if not Combat.canAct() then note(id .. " skip: you can't act (stunned/no fists/menu)") return end
+			local blocked = blockReason()
+			if blocked then
+				if os.clock() < hitAt - 0.03 then task.delay(1 / 60, go) return end
+				note(id .. " skip: blocked (" .. blocked .. ")")
+				return
+			end
 			local way = dodgeWay(id, mv)
 			weave(way)
 			note(id .. " DODGE way " .. way .. string.format(" hitIn %.2f", hitAt - os.clock()))
