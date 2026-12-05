@@ -13,11 +13,14 @@ Toggle the panel with **RightControl**.
 ## Features
 
 **Attack**
-- Silent Aim: every spike goes to the deep corner on your side, then the other corner; if both are covered it hits the open part of the white line
-- Curve Into Corners: bends the ball out around the antenna and back into the target (needs the Curve trait)
+- Silent Aim: scans the whole court and spikes the spot furthest from every enemy, using where they are running to; blockers at the net cover the area behind them
+- Steep spikes: on high contacts (3.6 m+, straight down at 4.0 m) it hits just past the net; low contacts aim past the 10-foot line, deep and open
+- Sends the exact aim angle, so the server no longer shortens or stretches the spike
+- Curve Into Corners: bends the ball out and back in on deep sideline targets (needs the Curve trait)
 - Aim Serves Too
-- Auto Spike Timing: jump as usual, the hub swings at the best contact point; also hits your serves (just toss)
-- Line Inset, Corner Covered Radius, Curve Width and Min Contact Quality sliders
+- Auto Spike Timing: swings only when the ball is yours to play and inside your reach, at the best contact; also hits your serves (just toss)
+- Reach Boost: sends the mobile assist flag for a bigger hitbox and wider aim (experimental)
+- Line Inset, Clear Distance, Prefer Steep, Prefer Sidelines, Net Gap, Predict Movement, Curve Width and Min Contact Quality sliders
 
 ## Notes
 
