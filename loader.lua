@@ -40,7 +40,7 @@ end
 notify("Loading " .. entry[1] .. "...")
 
 local ok, err = pcall(function()
-	local fn, compileErr = loadstring(game:HttpGet(BASE .. entry[2]))
+	local fn, compileErr = loadstring(game:HttpGet(BASE .. entry[2] .. "?t=" .. os.time()))
 	if not fn then
 		error(compileErr)
 	end
