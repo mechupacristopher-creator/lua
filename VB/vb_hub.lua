@@ -1,4 +1,4 @@
-local VERSION = "1.3.0"
+local VERSION = "1.4.0"
 local CFG_FILE = "vb_hub_cfg.json"
 
 local G = getgenv()
@@ -20,7 +20,7 @@ local IC = require(RS:WaitForChild("VBClient"):WaitForChild("InputCtl"))
 local Config = require(RS:WaitForChild("VB"):WaitForChild("Config"))
 local BallMath = require(RS.VB:WaitForChild("BallMath"))
 
-local cfg = { silentAim = false, aimServe = true, lineInset = 0.3, clearCap = 16, edgeBias = 1.5, steepBias = 4, netGap = 2.5, lead = 0.35, reachBoost = false, curve = true, curveWidth = 10, curveBack = 12, autoSpike = false, minCloseness = 0.6 }
+local cfg = { silentAim = false, aimServe = true, lineInset = 0.3, clearCap = 16, edgeBias = 1.5, steepBias = 4, autoThunderTap = false, thunderTapT = 0.43, netGap = 2.5, lead = 0.35, reachBoost = false, curve = true, curveWidth = 10, curveBack = 12, autoSpike = false, minCloseness = 0.6 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do if cfg[k] ~= nil then cfg[k] = v end end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
@@ -181,27 +181,59 @@ conn(RunService.Heartbeat:Connect(function()
 	elseif not IC.Serving then
 		return
 	end
-	local reach, low, high
+	local now = workspace:GetServerTimeNow()
 	if mode == "serveAir" then
 		local H = Config.Hit
-		reach, low, high = H.JumpServeReachH, H.JumpServeLow, H.JumpServeHigh
-	else
-		local touch = cfg.reachBoost or IC.DeviceMode == "touch"
-		reach, low, high = Config.GetSpikeReachBounds(Config.ComputeTraitModifiers(char) or {}, M.mode, false, false, root.Position.Y - M.origin.Y, touch, IC.DeviceMode == "gamepad", 0, 0)
-	end
-	local now = workspace:GetServerTimeNow()
-	local function inReach(t)
-		local r = BallMath.PosAt(traj, t) - root.Position
-		return Vector3.new(r.X, 0, r.Z).Magnitude <= reach and r.Y >= low and r.Y <= high
-	end
-	if not inReach(now) then
+		local function inReach(t)
+			local r = BallMath.PosAt(traj, t) - root.Position
+			return Vector3.new(r.X, 0, r.Z).Magnitude <= H.JumpServeReachH and r.Y >= H.JumpServeLow and r.Y <= H.JumpServeHigh
+		end
+		if inReach(now) and (ready or not inReach(now + 1 / 20)) then swing() end
 		if close > peak then peak = close end
 		return
 	end
-	ready = ready or not inReach(now + 1 / 20)
-	if ready then swing() end
-	if close > peak then peak = close end
+	local mods = Config.ComputeTraitModifiers(char) or {}
+	local touch = cfg.reachBoost or IC.DeviceMode == "touch"
+	local reach, low, high = Config.GetSpikeReachBounds(mods, M.mode, false, false, root.Position.Y - M.origin.Y, touch, IC.DeviceMode == "gamepad", 0, 0)
+	local vel = root.AssemblyLinearVelocity
+	local look = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+	local g = Config.WorldGravity
+	local function quality(dt)
+		local bp = BallMath.PosAt(traj, now + dt)
+		local rp = root.Position + Vector3.new(vel.X * dt, vel.Y * dt - 0.5 * g * dt * dt, vel.Z * dt)
+		local r = bp - rp
+		local flat = Vector3.new(r.X, 0, r.Z)
+		if flat.Magnitude > reach + 0.35 or r.Y < low or r.Y > high then return 0, false end
+		local fwd = look.Magnitude > 0.05 and flat:Dot(look.Unit) or 0
+		local ok2, q, ideal = pcall(Config.EvalSpikeSweetSpot, flat.Magnitude, r.Y, fwd, vel.Y - g * dt, reach, low, high, mods, nil, bp.Y - M.origin.Y, 0, false)
+		if not ok2 then return 0, false end
+		return tonumber(q) or 0, ideal == true
+	end
+	local q, ideal = quality(0)
+	local qn = quality(1 / 30)
+	S.lastQ = q
+	if ideal or (q >= cfg.minCloseness and qn < q) or (q > 0.05 and qn <= 0.01) then swing() end
 end))
+
+S.thunderTaps = 0
+local function hookChar(char)
+	conn(char:GetAttributeChangedSignal("ApproachAnim"):Connect(function()
+		if not cfg.autoThunderTap or char:GetAttribute("ApproachAnim") ~= "twoTap" then return end
+		local mods = Config.ComputeTraitModifiers(char) or {}
+		if not mods.hasThunder or mods.hasJumpControl then return end
+		S.tapSeq = (S.tapSeq or 0) + 1
+		local seq = S.tapSeq
+		task.delay(cfg.thunderTapT, function()
+			if not alive() or S.tapSeq ~= seq or char:GetAttribute("ApproachAnim") ~= "twoTap" then return end
+			IC.JumpDown()
+			task.wait()
+			IC.JumpUp()
+			S.thunderTaps += 1
+		end)
+	end))
+end
+if LP.Character then hookChar(LP.Character) end
+conn(LP.CharacterAdded:Connect(hookChar))
 
 local AIM_VERBS = { spike = true, spikeAim = true, spikeStart = true, curveAim = true }
 
@@ -279,7 +311,19 @@ st:Label({ name = "Jump as usual. The hub swings only when the ball is yours to 
 st:Slider({ name = "Min Contact Quality", min = 0.2, max = 1, default = cfg.minCloseness, decimals = 2, Callback = setCfg("minCloseness") })
 liveLabel(st, function() return "Target: " .. S.lastSpot end)
 liveLabel(st, function() return "Last ball landed: " .. S.lastLand end)
+liveLabel(st, function() return string.format("Contact quality: %.2f", S.lastQ or 0) end)
 liveLabel(st, function() return "Aimed hits: " .. S.aimed .. "  |  Auto swings: " .. S.autoSwings end)
+
+local styleTab = win:Tab({ name = "Style", icon = "lucide:zap" })
+local th = styleTab:Section({ name = "Thunder", side = "left" })
+toggle(th, "Auto Double-Tap (perfect)", "autoThunderTap")
+th:Slider({ name = "Second Tap Delay (s)", min = 0.36, max = 0.52, default = cfg.thunderTapT, decimals = 2, Callback = setCfg("thunderTapT") })
+th:Label({ name = "Tap jump once. The hub presses the second tap at the perfect moment for the +48% Thunder jump. Needs the Thunder style equipped." })
+liveLabel(th, function()
+	local char = LP.Character
+	local mods = char and Config.ComputeTraitModifiers(char) or {}
+	return (mods.hasThunder and "Thunder equipped" or "Thunder not equipped") .. "  |  Auto taps: " .. S.thunderTaps
+end)
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local actions = miscTab:Section({ name = "Script", side = "left" })

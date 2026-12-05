@@ -18,9 +18,12 @@ Toggle the panel with **RightControl**.
 - Sends the exact aim angle, so the server no longer shortens or stretches the spike
 - Curve Into Corners: bends the ball out and back in on deep sideline targets (needs the Curve trait)
 - Aim Serves Too
-- Auto Spike Timing: swings only when the ball is yours to play and inside your reach, at the best contact; also hits your serves (just toss)
+- Auto Spike Timing: swings only when the ball is yours to play, at the peak of the game's own spike quality score, so it works with every style (Thunder included); also hits your serves (just toss)
 - Reach Boost: sends the mobile assist flag for a bigger hitbox and wider aim (experimental)
 - Line Inset, Clear Distance, Prefer Steep, Prefer Sidelines, Net Gap, Predict Movement, Curve Width and Min Contact Quality sliders
+
+**Style**
+- Thunder Auto Double-Tap: tap jump once and the hub presses the second tap at the perfect moment for the +48% Thunder jump
 
 ## Notes
 
