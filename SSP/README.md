@@ -13,8 +13,9 @@ Hide or show the menu with **RightControl** (phones: tap the **EH** button). The
 ## Features
 
 **Aim**
-- Silent Aim: aim anywhere while charging (other players see your real aim); on release the shot is re-aimed into the corner farthest from the keeper
-- Max Curve: bends the shot in from outside the post
+- Silent Aim: aim anywhere while charging (other players see your real aim); on release the shot is re-aimed into the corner the keeper is least likely to reach
+- Curve %: how much the shot bends in from outside the post (0-100%)
+- Fake Out Keeper: picks the corner away from where your body visibly points, so keepers who read your aim dive the wrong way
 - Height is solved for your charge, so the ball crosses the line at the chosen corner height (Auto / High / Low)
 - Power shots keep the aim through the windup
 - Works from long range (kickoff power shots, penalties) — Max Distance slider
@@ -31,6 +32,7 @@ Hide or show the menu with **RightControl** (phones: tap the **EH** button). The
 **Dribble**
 - Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball, with experimental timing for point-blank tackles
 - Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving; waits out the carrier's dribble so you don't get countered and stunned (lock-on range slider)
+- Defensive Lock-On: hold a key (V by default) or set it to Always to run goal-side of the ball carrier automatically; pair it with Auto Tackle
 
 ## Notes
 

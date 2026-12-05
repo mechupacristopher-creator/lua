@@ -1,4 +1,4 @@
-local VERSION = "1.9.2"
+local VERSION = "1.10.0"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -38,6 +38,7 @@ local cfg = {
 	aim = false, curve = true, height = "Auto", showTarget = false, range = 220, margin = 2.2,
 	volley = false, dribble = false, tackle = false, tackleRange = 16,
 	save = false, gkPosition = false,
+	curvePct = 100, fakeOut = false, lockOn = false, lockMode = "Hold Key", lockKey = "V", lockRange = 30,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
@@ -51,6 +52,11 @@ if cfg.cfgVersion < 3 then
 end
 if cfg.cfgVersion < 4 then
 	cfg.tackleRange, cfg.cfgVersion = math.max(cfg.tackleRange or 0, 16), 4
+	saveCfg()
+end
+
+if cfg.cfgVersion < 5 then
+	cfg.curvePct, cfg.cfgVersion = cfg.curve == false and 0 or 100, 5
 	saveCfg()
 end
 
@@ -299,6 +305,11 @@ local function corners(ball, gx, keeper, volley)
 		local tArrive = math.abs(gx - ball.X) / 80
 		kp = keeper:GetPivot().Position + vel * math.min(tArrive, 1.2)
 	end
+
+	local fakeZ
+	if cfg.fakeOut and S.intent and math.abs(S.intent.X) > 0.05 then
+		fakeZ = math.clamp(ball.Z + S.intent.Z * (gx - ball.X) / S.intent.X, -HALF_W, HALF_W)
+	end
 	for _, z in ipairs(zs) do
 		for _, y in ipairs(ys) do
 			local score
@@ -307,13 +318,14 @@ local function corners(ball, gx, keeper, volley)
 			else
 				score = math.abs(z - ball.Z) + y * 0.2
 			end
+			if fakeZ then score += math.abs(z - fakeZ) * 1.5 end
 			table.insert(list, { z = z, y = y, score = score })
 		end
 	end
 
 	local wing = math.abs(ball.Z) > 4 and math.sign(ball.Z) or 0
 	table.sort(list, function(a, b)
-		if wing ~= 0 then
+		if wing ~= 0 and not fakeZ then
 			local fa, fb = math.sign(a.z) ~= wing, math.sign(b.z) ~= wing
 			if fa ~= fb then return fa end
 		end
@@ -375,7 +387,8 @@ local function compute(force)
 	local lead = S.lead and os.clock() - S.lead.at < 0.3 and S.lead.start
 	local from = lead or ball
 	for _, c in ipairs(corners(from, gx, keeper)) do
-		local tries = cfg.curve and { 1, -1 } or { 0 }
+		local cp = math.clamp(cfg.curvePct or 100, 0, 100) / 100
+		local tries = cp > 0 and { cp, -cp } or { 0 }
 		local found
 		for _, cv in ipairs(tries) do
 			local s = solve(from, gx, c.z, c.y, shotLaunch(cv, prog, power, force ~= nil))
@@ -392,9 +405,9 @@ local function compute(force)
 			found.tplAge = S.fireAt and os.clock() - S.fireAt or nil
 			found.keeper = keeper ~= nil
 			found.charge = prog
-			S.status = ("Aiming %s %s corner | curve %+d | charge %d%%%s"):format(
+			S.status = ("Aiming %s %s corner | curve %+d%% | charge %d%%%s"):format(
 				c.y > 3 and "top" or "low", (c.z > 0) == (gx > 0) and "left" or "right",
-				found.curve, prog * 100, keeper and " | keeper read" or "")
+				found.curve * 100, prog * 100, keeper and " | keeper read" or "")
 			return found
 		end
 	end
@@ -404,7 +417,8 @@ local function compute(force)
 	table.sort(zs, function(a, b) return math.abs(a - kz) > math.abs(b - kz) end)
 	for _, z in ipairs(zs) do
 		for _, y in ipairs({ 1.6, 4 }) do
-			for _, cv in ipairs({ 0, 1, -1 }) do
+			local cp = math.clamp(cfg.curvePct or 100, 0, 100) / 100
+			for _, cv in ipairs(cp > 0 and { 0, cp, -cp } or { 0 }) do
 				local s = solve(from, gx, z, y, shotLaunch(cv, prog, power, force ~= nil))
 				if s and s.err < 0.8 then
 					s.curve = cv
@@ -412,7 +426,7 @@ local function compute(force)
 					s.power, s.from, s.leadFresh = power, from, lead ~= nil and lead ~= false
 					s.tplAge = S.fireAt and os.clock() - S.fireAt or nil
 					s.keeper, s.charge, s.fallback = keeper ~= nil, prog, true
-					S.status = ("Aiming safe spot z %.1f%s | curve %+d | charge %d%%"):format(z, s.rolled and " (rolling)" or "", cv, prog * 100)
+					S.status = ("Aiming safe spot z %.1f%s | curve %+d%% | charge %d%%"):format(z, s.rolled and " (rolling)" or "", cv * 100, prog * 100)
 					return s
 				end
 			end
@@ -723,6 +737,7 @@ do
 		local r = oldMove(...)
 		local s = st()
 		if steering(s) then return s.tackleDir end
+		if s and s.lockMove then return s.lockMove end
 		if s and s.gkMove and (typeof(r) ~= "Vector3" or r.Magnitude < 0.1) then return s.gkMove end
 		return r
 	end)
@@ -731,6 +746,7 @@ do
 	oldThrottle = hookfunction(Control.throttle, function(...)
 		local r = oldThrottle(...)
 		local s = st()
+		if s and s.lockMove then return 1 end
 		if s and s.gkMove and (type(r) ~= "number" or r < 0.1) then return math.min(s.gkMove.Magnitude, 1) end
 		return r
 	end)
@@ -753,6 +769,46 @@ marker.Color = Color3.fromRGB(176, 8, 8)
 marker.Transparency = 1
 marker.Parent = workspace
 S.marker = marker
+
+local function findCarrier()
+	local ball = ballPos()
+	if not ball or ball.Y >= 3 then return nil end
+	local carrier, cd
+	for _, m in ipairs(humanoids()) do
+		local fd = ((m:GetPivot().Position - ball) * Vector3.new(1, 0, 1)).Magnitude
+		if fd < 3.5 and (not cd or fd < cd) then carrier, cd = m, fd end
+	end
+	return carrier
+end
+
+local function lockStep(me)
+	S.lockMove = nil
+	if not cfg.lockOn or S.isKeeper or not me then S.lockStatus = nil return end
+	local held = cfg.lockMode == "Always"
+	if not held then
+		local ok, key = pcall(function() return Enum.KeyCode[cfg.lockKey] end)
+		held = ok and key and UIS:IsKeyDown(key) and not UIS:GetFocusedTextBox()
+	end
+	if not held then S.lockStatus = "Hold " .. tostring(cfg.lockKey) .. " to lock on" return end
+	local w = S.world
+	local myE = w and myEntity(w)
+	local side = myE and w:get(myE, Comp.side)
+	if side ~= Match.WEST and side ~= Match.EAST then S.lockStatus = "Not in a match" return end
+	local carrier = findCarrier()
+	if not carrier or isEnemy(carrier) == false then S.lockStatus = "No opponent on the ball" return end
+	local cp = carrier:GetPivot().Position
+	local d = ((cp - me) * Vector3.new(1, 0, 1)).Magnitude
+	if d > cfg.lockRange then S.lockStatus = ("Carrier %.0f studs away (range %d)"):format(d, cfg.lockRange) return end
+	local tr = S.track[carrier]
+	local vel = (tr and tr.vel or Vector3.zero) * Vector3.new(1, 0, 1)
+	local goal = Match.goal_of(side)
+	local ahead = cp + vel * math.clamp(d / 20, 0.15, 0.6)
+	local toGoal = (Vector3.new(goal.X, cp.Y, goal.Z) - ahead) * Vector3.new(1, 0, 1)
+	local spot = ahead + (toGoal.Magnitude > 0.1 and toGoal.Unit * 2.5 or Vector3.zero)
+	local to = (spot - me) * Vector3.new(1, 0, 1)
+	if to.Magnitude > 0.8 then S.lockMove = to.Unit end
+	S.lockStatus = ("Locked on carrier %.1f studs away"):format(d)
+end
 
 local lastSolve = 0
 table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
@@ -820,17 +876,10 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 		S.ballPrevPos = bp
+		lockStep(me)
 
 		if cfg.tackle and not S.isKeeper and me and os.clock() - (S.lastTackle or 0) > 0.3 then
-			local ball = ballPos()
-			local carrier, cd
-			if ball and ball.Y < 3 then
-				for _, m in ipairs(humanoids()) do
-					local p = m:GetPivot().Position
-					local fd = ((p - ball) * Vector3.new(1, 0, 1)).Magnitude
-					if fd < 3.5 and (not cd or fd < cd) then carrier, cd = m, fd end
-				end
-			end
+			local carrier = findCarrier()
 			if carrier and isEnemy(carrier) ~= false then
 				local tr = S.track[carrier]
 				local cp = carrier:GetPivot().Position
@@ -878,7 +927,7 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 	if not (cfg.aim and charging) then
 		if S.sol then
 			local sol = S.sol
-			logShot(("SHOT%s %s charge %d%% curve %+d target z %.1f y %.1f from x %.0f z %.0f (dist %.0f) solveErr %.2f lead %s tplAge %s curveMult %.2f bias y %.2f z %.2f"):format(
+			logShot(("SHOT%s %s charge %d%% curve %+.2f target z %.1f y %.1f from x %.0f z %.0f (dist %.0f) solveErr %.2f lead %s tplAge %s curveMult %.2f bias y %.2f z %.2f"):format(
 				sol.fallback and " (fallback spot)" or (sol.rolled and " (rolling)" or ""), sol.power and "POWER" or "normal", (sol.charge or 0) * 100, sol.curve or 0, sol.target.Z, sol.target.Y,
 				sol.from and sol.from.X or 0, sol.from and sol.from.Z or 0, sol.from and math.abs(sol.target.X - sol.from.X) or 0, sol.err or -1,
 				tostring(sol.leadFresh), sol.tplAge and ("%.2f"):format(sol.tplAge) or "none", S.curveMult or 1,
@@ -940,7 +989,8 @@ end
 local aimTab = win:Tab({ name = "Aim", icon = "lucide:crosshair" })
 local shots = aimTab:Section({ name = "Silent Aim", side = "left" })
 toggle(shots, "Silent Aim (shots)", "aim")
-toggle(shots, "Max Curve", "curve")
+slider(shots, "Curve %", 0, 100, "curvePct")
+toggle(shots, "Fake Out Keeper", "fakeOut")
 shots:Dropdown({ name = "Corner Height", items = { "Auto", "High", "Low" }, default = cfg.height, NoSave = true, Callback = setCfg("height") })
 slider(shots, "Max Distance", 40, 230, "range")
 toggle(shots, "Show Target", "showTarget")
@@ -958,6 +1008,12 @@ local tack = playTab:Section({ name = "Auto Tackle", side = "right" })
 toggle(tack, "Auto Tackle", "tackle")
 slider(tack, "Lock-on Range", 6, 20, "tackleRange")
 liveLabel(tack, function() return S.tackleStatus or "Locks onto the ball carrier and slides only when the hit is certain" end)
+local lock = playTab:Section({ name = "Defensive Lock-On", side = "right" })
+toggle(lock, "Lock-On", "lockOn")
+lock:Dropdown({ name = "Mode", items = { "Hold Key", "Always" }, default = cfg.lockMode, NoSave = true, Callback = setCfg("lockMode") })
+lock:Keybind({ name = "Hold Key", default = Enum.KeyCode[cfg.lockKey] or Enum.KeyCode.V, NoSave = true, Callback = function(k) setCfg("lockKey")(k.Name) end })
+slider(lock, "Range", 10, 60, "lockRange")
+liveLabel(lock, function() return S.lockStatus or "Runs you goal-side of the ball carrier; pair it with Auto Tackle" end)
 
 local gkTab = win:Tab({ name = "Keeper", icon = "lucide:shield" })
 local gk = gkTab:Section({ name = "Auto Keeper", side = "left" })
@@ -969,7 +1025,7 @@ liveLabel(gkStat, function() return S.gkStatus or "Waiting" end)
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local info = miscTab:Section({ name = "Info", side = "left" })
-info:Label({ name = "Shoot as usual: the shot is re-aimed at the corner farthest from the keeper, with max curve, and the height is solved for your charge." })
+info:Label({ name = "Shoot as usual: the shot is re-aimed at the corner the keeper can reach least, with your Curve %, and the height is solved for your charge." })
 info:Label({ name = "Hide or show the menu with RightControl (phones: tap the EH button)." })
 local actions = miscTab:Section({ name = "Script", side = "right" })
 actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
