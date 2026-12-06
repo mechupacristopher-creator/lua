@@ -27,6 +27,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Azure Latch](https://www.roblox.com/games/94647229517154/) | [`AL`](AL) |
 | Eze Hub | [Anime Dice](https://www.roblox.com/games/113290951185459/) | [`AD`](AD) |
 | Eze Hub | [Hypershot](https://www.roblox.com/games/17516596118/) | [`Hypershot`](Hypershot) |
+| Eze Hub | [AKAYUKI: Steel Blossoms Red](https://www.roblox.com/games/137434708718714/) | [`AKY`](AKY) |
 
 ## Other games
 
