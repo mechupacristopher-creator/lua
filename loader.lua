@@ -15,6 +15,7 @@ local GAMES = {
 	[10708913337] = { "Anime Dice", "AD/animedice_hub.lua" },
 	[5995470825] = { "Hypershot", "Hypershot/hypershot_hub.lua" },
 	[10771760061] = { "AKAYUKI: Steel Blossoms Red", "AKY/akayuki_hub.lua" },
+	[10775262400] = { "Brutal PVP", "BP/brutalpvp_hub.lua" },
 }
 
 local function notify(text)
