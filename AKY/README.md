@@ -17,8 +17,9 @@ Toggle the panel with **RightControl**. The combat features work while you're lo
 - Auto Parry: predicts where their blade is going and puts yours in the way
 - Auto Guard: keeps your blade between their blade and their head
 - Auto Counter: strikes back right after a parry, and punishes swings that miss
-- Auto Draw Cut, with optional Dash-In Draw Cut (dashes at them and draws in one move)
+- Auto Draw Cut that reacts to how fast you and they are closing in, with optional Dash-In Draw Cut (dashes at them and draws in one move)
 - Auto Lock-On
+- No Stun: keep blocking and guarding while stunned (attacks wait until the stun ends)
 - Fast Sword with speed slider (above 1.5x the server may refuse some hits)
 - Attack, slash, draw cut and parry range sliders
 - Optional targeting of training dummies

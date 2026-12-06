@@ -21,8 +21,8 @@ local CFG_FILE = "eze_akayuki.json"
 local defaults = {
 	espPlayers = false, espBots = false, espNames = true, espStats = true, espLockWarn = true,
 	espMaxDist = 600, fullbright = false, noFog = false,
-	autoAttack = false, autoParry = false, autoGuard = false, autoCounter = false, autoDraw = false, autoLock = false,
-	targetBots = true, fastSword = false, swordSpeed = 1.45, atkRange = 9.5, slashRange = 6.5, drawRange = 13, dashDraw = false, parryRange = 9,
+	autoAttack = false, autoParry = false, autoGuard = false, noStun = false, autoCounter = false, autoDraw = false, autoLock = false,
+	targetBots = true, fastSword = false, swordSpeed = 1.45, atkRange = 9.5, slashRange = 8, drawRange = 13, dashDraw = false, parryRange = 9,
 }
 local saved = {}
 pcall(function() saved = HttpService:JSONDecode(readfile(CFG_FILE)) end)
@@ -200,7 +200,7 @@ local function mods()
 	if not Client then return nil end
 	local ok, res = pcall(function()
 		return {
-			SC = require(Client.SwordController), SS = require(Client.SwordSteer), CL = require(Client.CameraLock), Dash = require(Client.Dash),
+			SC = require(Client.SwordController), SS = require(Client.SwordSteer), CL = require(Client.CameraLock), Dash = require(Client.Dash), HG = require(Client.HitGuess),
 			Sim = require(RS.Shared.SwordSim), Body = require(RS.Shared.Body), Hip = require(RS.Shared.HipSwap),
 			Cfg = require(RS.Shared.SwordConfig),
 		}
@@ -341,11 +341,11 @@ local function threat(SC)
 	local best
 	for m, st in pairs(track) do
 		if st.vel and st.speed > 10 and st.vel:Dot((chest - st.tip).Unit) > 3 then
-			for _, lead in ipairs({ 0.04, 0.08, 0.12, 0.17 }) do
+			for _, lead in ipairs({ 0.04, 0.08, 0.13, 0.19, 0.26 }) do
 				local tp, bp = predicted(st, lead)
 				local d1 = segPoint(chest, bp, tp)
 				local d2 = segPoint(head, bp, tp)
-				if math.min(d1, d2) < 2.4 then
+				if math.min(d1, d2) < 2.8 then
 					if not best or lead < best.lead then best = { model = m, st = st, lead = lead } end
 					break
 				end
@@ -353,6 +353,32 @@ local function threat(SC)
 		end
 	end
 	return best
+end
+
+local function closingSpeed(SC, m)
+	local r = m:FindFirstChild("HumanoidRootPart")
+	if not r then return 0, math.huge end
+	local tr = r.Position - SC.root.Position
+	local rel = r.AssemblyLinearVelocity - SC.root.AssemblyLinearVelocity
+	local flat = Vector3.new(tr.X, 0, tr.Z)
+	if flat.Magnitude < 0.1 then return 0, tr.Magnitude end
+	return -Vector3.new(rel.X, 0, rel.Z):Dot(flat.Unit), tr.Magnitude
+end
+
+local function dangerNear(SC)
+	for m, st in pairs(track) do
+		local close, dist = closingSpeed(SC, m)
+		if dist <= cfg.parryRange then
+			if st.vel and st.speed > 22 and st.vel:Dot((SC.root.Position - st.tip).Unit) > 3 then return true end
+			if close > 25 then return true end
+		end
+	end
+	return false
+end
+
+local function claims()
+	local ok, n = pcall(M.HG.claimCount)
+	return ok and n or 0
 end
 
 local function headAim(SC, tgt)
@@ -389,6 +415,7 @@ local function startAttack(SC, target, now, instant)
 	local onSide = (SC.cursor.X - y) * s > 0.4
 	combat.phase = onSide and "strike" or "windup"
 	combat.attacks = (combat.attacks or 0) + 1
+	combat.claimsAt = claims()
 end
 
 local function hookOnce()
@@ -403,7 +430,11 @@ local function hookOnce()
 		local HG = require(LP.PlayerScripts.Client.HitGuess)
 		pcall(setthreadidentity, 8)
 		HG.onRefused(function()
-			if alive() then combat.refused = (combat.refused or 0) + 1 end
+			if alive() then
+				combat.refused = (combat.refused or 0) + 1
+				local su = LP.Character and LP.Character:GetAttribute("StaggerUntil")
+				if type(su) == "number" and su > workspace:GetServerTimeNow() then combat.refusedStunned = (combat.refusedStunned or 0) + 1 end
+			end
 		end)
 	end)
 end
@@ -430,29 +461,34 @@ local function combatStep(dt)
 
 	if cfg.autoDraw and SC.sheathed and SC.engaged and now >= (combat.drawTry or 0) then
 		local e = nearestEnemy(SC, cfg.drawRange)
-		local st = e and track[e]
-		local incoming = st and st.speed > 14 and st.vel and st.vel:Dot((SC.root.Position - st.tip).Unit) > 3
-		if e and not incoming then
+		if e then
 			local tr = e.HumanoidRootPart.Position - SC.root.Position
-			local dist = tr.Magnitude
-			local dashed = false
-			if cfg.dashDraw and dist > 6 then
+			local close, dist = closingSpeed(SC, e)
+			local pred = dist - math.max(close, 0) * 0.15
+			local dashed, go = false, false
+			if (close > 25 and pred <= 8.5) or pred <= 7 then
+				go = true
+			elseif cfg.dashDraw and dist > 6 then
 				local okc, can = pcall(M.Dash.canDash)
 				if okc and can then
 					dashed = pcall(M.Dash.tryDash, Vector3.new(tr.X, 0, tr.Z).Unit)
+					go = dashed
 				end
+			elseif not cfg.dashDraw then
+				go = true
 			end
-			if dashed or not cfg.dashDraw or dist <= 7 then
-				combat.drawTry = now + 0.6
+			if go then
 				local a = math.rad(100)
 				local ok, did = pcall(SC.flick, Vector2.new(math.sin(a), -math.cos(a)), 1)
 				if ok and did then
+					combat.drawTry = now + 0.6
 					combat.draws = (combat.draws or 0) + 1
 					if dashed then combat.dashDraws = (combat.dashDraws or 0) + 1 end
-					combat.drawHold = now + 0.5
+					combat.drawHold = now + 0.45
 					combat.phase = nil
-				elseif SC.canEquip() then
-					pcall(SC.equip)
+				else
+					combat.drawTry = now + 0.15
+					if SC.canEquip() then pcall(SC.equip) end
 				end
 			end
 		end
@@ -476,7 +512,7 @@ local function combatStep(dt)
 		local pr = combat.parrying
 		if pr then
 			local st = pr.st
-			local done = now > combat.parryEnd or now - (combat.parryStart or now) > 0.6 or not pr.model.Parent or not st.tip
+			local done = (now > combat.parryEnd and (st.speed or 0) < 20) or now - (combat.parryStart or now) > 0.8 or not pr.model.Parent or not st.tip
 			if not done then
 				local tp, bp = predicted(st, math.min(pr.lead, 0.08))
 				local y, p = anglesTo(SC, bp + (tp - bp) * 0.6)
@@ -489,7 +525,7 @@ local function combatStep(dt)
 			if cfg.autoCounter then
 				local e = lockedTarget() or (pr.model.Parent and pr.model)
 				local r = e and e:FindFirstChild("HumanoidRootPart")
-				if r and (r.Position - SC.root.Position).Magnitude <= cfg.atkRange + 1 then
+				if r and (r.Position - SC.root.Position).Magnitude <= cfg.slashRange + 2 and not dangerNear(SC) then
 					startAttack(SC, e, now, true)
 					combat.counters = (combat.counters or 0) + 1
 				end
@@ -497,10 +533,24 @@ local function combatStep(dt)
 		end
 	end
 
+	local su = SC.character:GetAttribute("StaggerUntil")
+	if type(su) == "number" and su > workspace:GetServerTimeNow() then
+		combat.phase = nil
+		if cfg.autoGuard then
+			local e = lockedTarget() or nearestEnemy(SC, cfg.parryRange)
+			local st = e and track[e]
+			if st and st.tip then
+				local gy, gp = anglesTo(SC, (st.tip + st.base) / 2)
+				if gy then smoothTo(SC, gy, gp, dt, 18) end
+			end
+		end
+		return
+	end
+
 	if cfg.autoCounter and combat.clashAt and now - combat.clashAt < 0.25 and combat.phase ~= "strike" then
 		combat.clashAt = nil
 		local e = lockedTarget() or nearestEnemy(SC, cfg.atkRange)
-		if e then
+		if e and not dangerNear(SC) then
 			startAttack(SC, e, now, true)
 			combat.counters = (combat.counters or 0) + 1
 		end
@@ -511,7 +561,7 @@ local function combatStep(dt)
 		local st = e and track[e]
 		local r = e and e:FindFirstChild("HumanoidRootPart")
 		if st and r and st.swingAt and st.punished ~= st.swingAt and now - st.swingAt < 0.3 and st.speed < 6
-			and (r.Position - SC.root.Position).Magnitude <= cfg.atkRange then
+			and (r.Position - SC.root.Position).Magnitude <= cfg.slashRange + 2 and not dangerNear(SC) then
 			st.punished = st.swingAt
 			startAttack(SC, e, now, true)
 			combat.punishes = (combat.punishes or 0) + 1
@@ -521,8 +571,9 @@ local function combatStep(dt)
 	if not combat.phase and cfg.autoAttack and now >= combat.nextAt then
 		local e = nearestEnemy(SC, cfg.atkRange)
 		local st = e and track[e]
-		local busy = st and st.speed > 14 and st.vel and st.vel:Dot((SC.root.Position - st.tip).Unit) > 3
-		if e and not busy then startAttack(SC, e, now, false) end
+		local r = e and e:FindFirstChild("HumanoidRootPart")
+		local dist = r and (r.Position - SC.root.Position).Magnitude or math.huge
+		if e and dist <= cfg.slashRange + 2.5 and not dangerNear(SC) then startAttack(SC, e, now, false) end
 	end
 
 	if combat.phase then
@@ -534,10 +585,15 @@ local function combatStep(dt)
 		local t = now - combat.phaseAt
 		local r = tgt:FindFirstChild("HumanoidRootPart")
 		local dist = r and (r.Position - SC.root.Position).Magnitude or 0
+		if combat.phase == "windup" and threat(SC) then
+			combat.phase = nil
+			return
+		end
 		if combat.phase == "windup" then
 			if dist > cfg.slashRange then
 				steerTo(SC, y, p)
 				pcall(SC.tapThrust)
+				combat.thrusts = (combat.thrusts or 0) + 1
 				combat.phase, combat.phaseAt = "thrust", now
 			else
 				smoothTo(SC, y + s * 1.2, p + 0.55, dt, combat.quick and 70 or 40)
@@ -549,7 +605,7 @@ local function combatStep(dt)
 			steerTo(SC, y, p)
 			if t >= 0.28 then
 				combat.phase = nil
-				combat.nextAt = now + 0.03
+				combat.nextAt = now + 0.12
 			end
 		elseif combat.phase == "strike" then
 			local a = math.clamp(t / 0.09, 0, 1)
@@ -558,7 +614,15 @@ local function combatStep(dt)
 			steerTo(SC, c.X, c.Y)
 			if a >= 1 then
 				combat.phase = nil
-				combat.nextAt = now + 0.03
+				combat.slashes = (combat.slashes or 0) + 1
+				local landed = claims() > (combat.claimsAt or 0)
+				combat.misses = landed and 0 or (combat.misses or 0) + 1
+				if combat.misses >= 3 then
+					combat.misses = 0
+					combat.nextAt = now + 0.45
+				else
+					combat.nextAt = now + 0.15
+				end
 			end
 		end
 		return
@@ -579,7 +643,19 @@ table.insert(S.conns, RunService.RenderStepped:Connect(function(dt)
 	if not alive() then return end
 	local ok, err = pcall(combatStep, dt)
 	if not ok then combat.lastErr = err end
-	if cfg.fastSword then mods() end
+	if cfg.fastSword or cfg.noStun then mods() end
+	if M then
+		local SC = M.SC
+		if cfg.noStun and alive() then
+			if not combat.origStag then
+				combat.origStag = SC.isStaggered
+				SC.isStaggered = function() return false end
+			end
+		elseif combat.origStag then
+			SC.isStaggered = combat.origStag
+			combat.origStag = nil
+		end
+	end
 	if M then pcall(applySpeed) end
 end))
 
@@ -610,12 +686,13 @@ toggle(fight, "Auto Guard (track their blade)", "autoGuard")
 toggle(fight, "Auto Draw Cut", "autoDraw")
 toggle(fight, "Dash-In Draw Cut", "dashDraw")
 toggle(fight, "Auto Lock-On", "autoLock")
+toggle(fight, "No Stun", "noStun")
 toggle(fight, "Target Bots / Dummies", "targetBots")
 local tune = combatTab:Section({ name = "Sword", side = "right" })
 toggle(tune, "Fast Sword", "fastSword")
 slider(tune, "Sword Speed x", "swordSpeed", 1, 3, 2)
 slider(tune, "Attack Range (thrust)", "atkRange", 4, 12, 1)
-slider(tune, "Slash Range", "slashRange", 3, 9, 1)
+slider(tune, "Slash Range", "slashRange", 3, 10, 1)
 slider(tune, "Draw Cut Range", "drawRange", 4, 18, 1)
 slider(tune, "Parry Range", "parryRange", 5, 14, 1)
 
@@ -639,6 +716,7 @@ function S.Unload()
 	for k in pairs(cfg) do if type(cfg[k]) == "boolean" then cfg[k] = false end end
 	pcall(applyLighting)
 	pcall(applySpeed)
+	if combat.origStag and M then M.SC.isStaggered = combat.origStag combat.origStag = nil end
 	pcall(function() RunService:UnbindFromRenderStep("EzeAkayukiLight") end)
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() espFolder:Destroy() end)
