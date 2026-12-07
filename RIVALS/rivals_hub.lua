@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.2.0"
 
 local G = getgenv()
 local autoload = G.EzeRivalsAutoload
@@ -31,13 +31,14 @@ local Camera = workspace.CurrentCamera
 
 local cfg = {
 	esp = false, espNames = true, espHealth = true, espDist = true, teamCheck = true,
-	silent = false,
+	silent = false, antiKatana = false,
 	aim = false, aimKey = "Right Mouse", aimPart = "Head", aimFov = 150, aimSmooth = 4, wallCheck = true, showFov = true,
 	trigger = false, triggerDelay = 60,
 	noRecoil = false, noSpread = false,
 	speed = false, speedMult = 1.3, jump = false, jumpBoost = 20, bhop = false,
 	autoRematch = false, autoPlayAgain = false,
 	unlockSkins = false, skins = {}, emotes = {},
+	device = "Off",
 	spoofLevel = false, fakeLevel = 999, spoofStreak = false, fakeStreak = 250, spoofRank = false, fakeRank = "Nemesis", fakeName = "",
 }
 local HttpService = game:GetService("HttpService")
@@ -112,7 +113,7 @@ local function liveEnemies()
 		if plr ~= LP and c and isEnemy(plr) and fighterAlive(fighterOf(plr)) then
 			local hum = c:FindFirstChildOfClass("Humanoid")
 			if hum and hum.Health > 0 then
-				table.insert(list, { model = c, hum = hum, name = plr.DisplayName })
+				table.insert(list, { model = c, hum = hum, name = plr.DisplayName, fighter = fighterOf(plr) })
 			end
 		end
 	end
@@ -130,6 +131,14 @@ local function liveEnemies()
 		end
 	end
 	return list
+end
+
+local function deflecting(t)
+	local it = cfg.antiKatana and t.fighter and t.fighter.EquippedItem
+	if not it or type(it.Info) ~= "table" or not it.Info.DeflectDuration then return false end
+	if type(it._deflect_cooldown) == "number" and tick() < it._deflect_cooldown - (it.Info.DeflectCooldown or 0) then return true end
+	local ok, fov = pcall(it.Get, it, "FOVOffset")
+	return ok and fov == 5
 end
 
 local function localFighter()
@@ -187,7 +196,7 @@ local function bestTarget(forceWallCheck)
 	local bestPart, bestDist
 	for _, t in ipairs(liveEnemies()) do
 		local part = aimPartOf(t.model)
-		if part then
+		if part and not deflecting(t) then
 			local pos, onScreen = Camera:WorldToViewportPoint(part.Position)
 			if onScreen then
 				local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
@@ -260,7 +269,7 @@ local function stepTrigger()
 	local onEnemy = false
 	if hit then
 		for _, t in ipairs(liveEnemies()) do
-			if hit.Instance:IsDescendantOf(t.model) then onEnemy = true break end
+			if hit.Instance:IsDescendantOf(t.model) then onEnemy = not deflecting(t) break end
 		end
 	end
 	if not onEnemy then onTargetSince = nil return end
@@ -526,7 +535,10 @@ local function installSkins()
 			local f = item and item.ClientFighter
 			local p = f and f.IsLocalPlayer and type(item.Name) == "string" and cfg.skins[item.Name]
 			if p then
-				if key == "Name" then return p.Skin or v end
+				if key == "Name" then
+					local c = p.Skin and CosLib and CosLib.Cosmetics[p.Skin]
+					return c and c.ItemName == item.Name and ItemLib and ItemLib.ViewModels[p.Skin] and p.Skin or v
+				end
 				local want = p[key]
 				if want then
 					local new = type(v) == "table" and table.clone(v) or {}
@@ -681,7 +693,15 @@ end
 
 local lastEsp, lastSlow = 0, 0
 conn(RunService.RenderStepped:Connect(function()
-	if not alive() then return end
+	if not alive() then
+		if not S.dead then
+			S.dead = true
+			pcall(clearEsp)
+			pcall(function() espFolder:Destroy() end)
+			if fovCircle then pcall(function() fovCircle:Remove() end) end
+		end
+		return
+	end
 	Camera = workspace.CurrentCamera
 	local now = os.clock()
 	if now - lastEsp > 0.1 then
@@ -761,6 +781,22 @@ if Util and origGetName then
 	end
 end
 
+local DEVICES = { PC = "MouseKeyboard", Mobile = "Touch" }
+local origRepControls = FC and FC._ReplicateControls
+local function applyDevice()
+	if FC and FC.LocalFighter then pcall(FC._ReplicateControls, FC) end
+end
+if FC and origRepControls then
+	FC._ReplicateControls = function(self, ...)
+		local dev = alive() and DEVICES[cfg.device]
+		if not dev then return origRepControls(self, ...) end
+		if not self.LocalFighter then return end
+		task.delay(0.2, function()
+			if alive() and DEVICES[cfg.device] == dev then RS.Remotes.Replication.Fighter.SetControls:FireServer(dev) end
+		end)
+	end
+end
+
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
 if not alive() then pcall(function() Library:Unload() end) return end
 S.lib = Library
@@ -781,7 +817,8 @@ local win = Library:window(winProps)
 local combatTab = win:Tab({ name = "Combat", icon = "lucide:crosshair" })
 local sa = combatTab:Section({ name = "Silent Aim", side = "left" })
 toggle(sa, "Silent Aim", "silent")
-sa:Label({ name = "Shots go to the closest visible enemy in the FOV circle. Uses the aimbot FOV and target part." })
+toggle(sa, "Skip Katana Deflects", "antiKatana")
+sa:Label({ name = "Shots go to the closest visible enemy in the FOV circle. Uses the aimbot FOV and target part. Skip Katana Deflects makes silent aim, aimbot and triggerbot ignore anyone deflecting with a katana." })
 local ab = combatTab:Section({ name = "Aimbot", side = "left" })
 toggle(ab, "Aimbot", "aim")
 ab:Label({ name = "Tip: click Aim Key or Target Part to switch them." })
@@ -846,6 +883,9 @@ toggle(pf, "Spoof Rank", "spoofRank", function(v) cfg.spoofRank = v pcall(applyA
 pf:Dropdown({ name = "Rank", items = rankNames, default = rankElo[cfg.fakeRank] and cfg.fakeRank or rankNames[#rankNames], Callback = function(v) cfg.fakeRank = v pcall(applyAttrs) end })
 pf:Textbox({ name = "Fake Name", placeholder = "Fake name (empty = off)", Callback = function(t) cfg.fakeName = t end })
 pf:Label({ name = "Only you see these. Shows on nametags, the 1v1 scoreboard and the results screen. Name changes show on the next spawn." })
+local ds = cfTab:Section({ name = "Device Spoofer", side = "right" })
+ds:Dropdown({ name = "Device", items = { "Off", "PC", "Mobile" }, default = DEVICES[cfg.device] and cfg.device or "Off", Callback = function(v) cfg.device = v applyDevice() end })
+ds:Label({ name = "Everyone sees this device icon on your nametag, the player list, queues and scoreboards. Your own controls don't change." })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local actions = miscTab:Section({ name = "Hub", side = "left" })
@@ -888,6 +928,10 @@ function S.Unload()
 	if fovCircle then pcall(function() fovCircle:Remove() end) end
 	pcall(applyAttrs)
 	if Util and origGetName then pcall(rawset, Util, "GetName", nil) end
+	if FC and origRepControls then
+		pcall(rawset, FC, "_ReplicateControls", nil)
+		applyDevice()
+	end
 	pcall(function() Library:Unload() end)
 end
 
@@ -896,7 +940,7 @@ installUnlock()
 if cfg.unlockSkins then pcall(applyLocalCosmetics) pcall(applyLocalEmotes) end
 if cfg.noRecoil or cfg.noSpread then pcall(applyGunMods) end
 pcall(applyAttrs)
-
+if DEVICES[cfg.device] then applyDevice() end
 local qot = queue_on_teleport or queueonteleport
 if qot and not G.EzeRivalsQueued then
 	G.EzeRivalsQueued = true
