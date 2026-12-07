@@ -27,12 +27,17 @@ Hide or show the menu with **RightControl** (phones: tap the **EH** button). The
 **Keeper**
 - Auto Save: when you're the goalkeeper, predicts where the shot (curve included) crosses your line and dives at the last moment
 - Shooter read: reads the opponent's real aim (body rotation + replicated aim offset) while they hold or charge the ball and shows where on your line they're aiming
-- Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle (only when you're not moving yourself)
+- Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle where the ball is heading (only when you're not moving yourself)
+- Auto Pass: with the ball in your hands, passes to the farthest teammate nobody is marking
+- Auto Pick Position: grabs the Striker or Goalkeeper slot in the lineup whenever it's free
 
 **Dribble**
-- Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball, with experimental timing for point-blank tackles
-- Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving; waits out the carrier's dribble so you don't get countered and stunned (lock-on range slider)
-- Defensive Lock-On: hold a key (V by default) or set it to Always to run goal-side of the ball carrier automatically; pair it with Auto Tackle
+- Auto Dribble: counters with the game's dribble move only when an opponent actually slides at you while you have the ball, with timing for point-blank tackles
+- Auto Tackle: locks onto the ball carrier, predicts where they'll be and only slides when the hit is certain, steering the slide even while you're moving (lock-on range slider)
+- Tackle Timing: After Dribble (default) waits for the carrier to use their dribble and slides right as it ends, so you don't get countered; Instant slides as soon as the hit is certain
+- Defensive Lock-On: runs goal-side of the ball carrier and holds that spot over your joystick. Modes: hold a key (V by default), Toggle (key or the on-screen LOCK button on phones) or Always; pair it with Auto Tackle
+- Auto Chase Loose Ball: runs to the first point on a loose ball's path you can reach (range slider)
+- Auto Jump Block: jumps into shots heading for your goal that pass at head height next to you
 
 ## Notes
 

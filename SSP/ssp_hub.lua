@@ -1,4 +1,4 @@
-local VERSION = "1.10.0"
+local VERSION = "1.11.0"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -32,6 +32,7 @@ local Present = require(RS.client.ball.present)
 local Control = require(RS.client.input.control)
 local Net = require(RS.client.net)
 local Dribbles = require(RS.shared.play.dribbles)
+local Header = require(RS.shared.play.header)
 if setthreadidentity then pcall(setthreadidentity, 8) end
 
 local cfg = {
@@ -39,6 +40,7 @@ local cfg = {
 	volley = false, dribble = false, tackle = false, tackleRange = 16,
 	save = false, gkPosition = false,
 	curvePct = 100, fakeOut = false, lockOn = false, lockMode = "Hold Key", lockKey = "V", lockRange = 30,
+	tackleMode = "After Dribble", chase = false, chaseRange = 35, autoJump = false, gkPass = false, autoPos = "Off",
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
@@ -61,7 +63,7 @@ if cfg.cfgVersion < 5 then
 end
 
 if G.SSPAimToken ~= TOKEN then return end
-local S = { conns = {}, sol = nil, status = "Idle", track = {}, counteredAt = {} }
+local S = { conns = {}, sol = nil, status = "Idle", track = {}, counteredAt = {}, dribbledAt = {} }
 G.SSPAim = S
 local function alive() return G.SSPAim == S end
 
@@ -182,8 +184,9 @@ local function findWorld()
 		local ok, has = pcall(function() for _ in w:query(Comp.CHARACTER) do return true end end)
 		if ok and has then return w end
 	end
+
+	if os.clock() - (S.worldScanAt or 0) < (w and 15 or 5) then return nil end
 	S.world = nil
-	if os.clock() - (S.worldScanAt or 0) < 3 then return nil end
 	S.worldScanAt = os.clock()
 	local fallback
 	for _, t in ipairs(getgc(true)) do
@@ -560,7 +563,7 @@ local function readShooter(w, me, side, holder, bp, goal, lineX)
 end
 
 local function keeperStep(now)
-	if not (cfg.save or cfg.gkPosition or cfg.tackle) then S.gkMove, S.isKeeper = nil, false return end
+	if not (cfg.save or cfg.gkPosition or cfg.tackle or cfg.lockOn or cfg.chase or cfg.autoJump or cfg.gkPass) then S.gkMove, S.isKeeper = nil, false return end
 	local w = findWorld()
 	if not w then S.gkMove, S.gkStatus = nil, "Game data not found yet" return end
 	local ok, err = pcall(function()
@@ -606,7 +609,7 @@ local function keeperStep(now)
 			end
 			if cfg.gkPosition then
 				local dz = hit.Z - mePos.Z
-				S.gkMove = math.abs(dz) > 0.6 and Vector3.new(0, 0, math.sign(dz)) or nil
+				S.gkMove = math.abs(dz) > 0.3 and Vector3.new(0, 0, math.sign(dz)) or nil
 			end
 			return
 		end
@@ -616,21 +619,22 @@ local function keeperStep(now)
 			or ("Shooter %s, not aiming at goal"):format(read.kind)) or "No shooter"
 		if not cfg.gkPosition then S.gkMove, S.gkStatus = nil, "Ready | " .. readText return end
 
-		local k = (lineX - bp.X) / (goal.X - bp.X)
-		local coverZ = bp.Z + (0 - bp.Z) * math.clamp(k, 0, 1)
+		local lead = bp + bv * Vector3.new(1, 0, 1) * 0.25
+		local k = (lineX - lead.X) / (goal.X - lead.X)
+		local coverZ = lead.Z + (0 - lead.Z) * math.clamp(k, 0, 1)
 		if read and read.z and read.onTarget then coverZ = coverZ * 0.3 + read.z * 0.7 end
 		coverZ = math.clamp(coverZ, -(HALF_W - 1.5), HALF_W - 1.5)
 		local target = Vector3.new(lineX, mePos.Y, coverZ)
 		local to = (target - mePos) * Vector3.new(1, 0, 1)
 
-		S.gkMove = to.Magnitude > 1.2 and to.Unit * math.clamp(to.Magnitude / 5, 0.25, 1) or nil
+		S.gkMove = to.Magnitude > 0.5 and to.Unit * math.clamp(to.Magnitude / 2, 0.6, 1) or nil
 		S.gkStatus = ("Covering z %.1f | %s"):format(coverZ, readText)
 	end)
 	if not ok then S.gkMove, S.gkStatus = nil, "Keeper error: " .. tostring(err) end
 end
 
 local COUNTER_BACKDATE = 0.3
-local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind, Net.contest.fire }
+local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind, Net.contest.fire, Actions.released }
 if restorefunction and isfunctionhooked then
 	for _, f in ipairs(HOOKED) do
 		if isfunctionhooked(f) then pcall(restorefunction, f) end
@@ -644,6 +648,10 @@ do
 		local s = st()
 		if not s or r == nil then return r end
 		s.intent = r
+		if s.passAim and os.clock() < (s.passAimUntil or 0) then
+			local h = math.sqrt(math.max(1 - r.Y * r.Y, 0))
+			return Vector3.new(s.passAim.X * h, r.Y, s.passAim.Z * h)
+		end
 
 		local v = s.volleySol()
 		if v then return v.dir end
@@ -728,7 +736,24 @@ do
 			local now = os.clock()
 			if now >= s.pressAt and now < s.pressUntil then return true end
 		end
+		if name == "jump" and s and s.jumpPress then
+			s.jumpPress = nil
+			return true
+		end
+		if name == "pass" and s and s.passPressAt then
+			local now = os.clock()
+			if now >= s.passPressAt and now < s.passPressAt + 0.05 then return true end
+		end
 		return oldPressed(name, ...)
+	end)
+	local oldReleased
+	oldReleased = hookfunction(Actions.released, function(name, ...)
+		local s = st()
+		if name == "pass" and s and s.passReleaseAt then
+			local now = os.clock()
+			if now >= s.passReleaseAt and now < s.passReleaseAt + 0.1 then return true end
+		end
+		return oldReleased(name, ...)
 	end)
 
 	local function steering(s) return s and s.tackleDir and s.steerUntil and os.clock() < s.steerUntil end
@@ -738,6 +763,7 @@ do
 		local s = st()
 		if steering(s) then return s.tackleDir end
 		if s and s.lockMove then return s.lockMove end
+		if s and s.chaseMove then return s.chaseMove end
 		if s and s.gkMove and (typeof(r) ~= "Vector3" or r.Magnitude < 0.1) then return s.gkMove end
 		return r
 	end)
@@ -746,7 +772,7 @@ do
 	oldThrottle = hookfunction(Control.throttle, function(...)
 		local r = oldThrottle(...)
 		local s = st()
-		if s and s.lockMove then return 1 end
+		if s and (s.lockMove or s.chaseMove) then return 1 end
 		if s and s.gkMove and (type(r) ~= "number" or r < 0.1) then return math.min(s.gkMove.Magnitude, 1) end
 		return r
 	end)
@@ -784,18 +810,26 @@ end
 local function lockStep(me)
 	S.lockMove = nil
 	if not cfg.lockOn or S.isKeeper or not me then S.lockStatus = nil return end
-	local held = cfg.lockMode == "Always"
-	if not held then
+	local on = cfg.lockMode == "Always" or S.lockActive
+	if not on and cfg.lockMode == "Hold Key" then
 		local ok, key = pcall(function() return Enum.KeyCode[cfg.lockKey] end)
-		held = ok and key and UIS:IsKeyDown(key) and not UIS:GetFocusedTextBox()
+		on = ok and key and UIS:IsKeyDown(key) and not UIS:GetFocusedTextBox()
 	end
-	if not held then S.lockStatus = "Hold " .. tostring(cfg.lockKey) .. " to lock on" return end
+	if not on then
+		S.lockStatus = cfg.lockMode == "Hold Key" and ("Hold " .. tostring(cfg.lockKey) .. " (or tap LOCK) to lock on") or ("Press " .. tostring(cfg.lockKey) .. " or tap LOCK to turn it on")
+		return
+	end
 	local w = S.world
 	local myE = w and myEntity(w)
 	local side = myE and w:get(myE, Comp.side)
 	if side ~= Match.WEST and side ~= Match.EAST then S.lockStatus = "Not in a match" return end
 	local carrier = findCarrier()
-	if not carrier or isEnemy(carrier) == false then S.lockStatus = "No opponent on the ball" return end
+	if carrier and isEnemy(carrier) == false then carrier = nil end
+
+	local now = os.clock()
+	if carrier then S.lockCarrier, S.lockSeen = carrier, now
+	elseif S.lockCarrier and now - (S.lockSeen or 0) < 0.6 and S.lockCarrier.Parent then carrier = S.lockCarrier end
+	if not carrier then S.lockStatus = "No opponent on the ball" return end
 	local cp = carrier:GetPivot().Position
 	local d = ((cp - me) * Vector3.new(1, 0, 1)).Magnitude
 	if d > cfg.lockRange then S.lockStatus = ("Carrier %.0f studs away (range %d)"):format(d, cfg.lockRange) return end
@@ -806,12 +840,119 @@ local function lockStep(me)
 	local toGoal = (Vector3.new(goal.X, cp.Y, goal.Z) - ahead) * Vector3.new(1, 0, 1)
 	local spot = ahead + (toGoal.Magnitude > 0.1 and toGoal.Unit * 2.5 or Vector3.zero)
 	local to = (spot - me) * Vector3.new(1, 0, 1)
-	if to.Magnitude > 0.8 then S.lockMove = to.Unit end
+
+	S.lockMove = to.Magnitude > 0.8 and to.Unit or Vector3.zero
 	S.lockStatus = ("Locked on carrier %.1f studs away"):format(d)
+end
+
+local Jump = require(RS.client.play.jump)
+local Lineup = require(RS.client.ui.state).lineup
+
+local function looseBall(w)
+	local ball
+	for e in w:query(Comp.FOOTBALL) do ball = e break end
+	if not ball then return nil end
+	local holder = w:target(ball, Comp.HELD_BY, 0)
+	local bp, bv = Present.now(w, ball)
+	return ball, holder, bp, bv
+end
+
+local function chaseStep(me, myE, w)
+	S.chaseMove = nil
+	if not cfg.chase or S.isKeeper or not (me and myE and w) then S.chaseStatus = nil return end
+	if S.lockMove then return end
+	local _, holder, bp, bv = looseBall(w)
+	if holder or not bp then S.chaseStatus = "Ball isn't loose" return end
+	bv = (bv or Vector3.zero) * Vector3.new(1, 0, 1)
+	local d = ((bp - me) * Vector3.new(1, 0, 1)).Magnitude
+	if d > cfg.chaseRange then S.chaseStatus = ("Loose ball %.0f studs away (range %d)"):format(d, cfg.chaseRange) return end
+	local speed = math.max((S.meVel or Vector3.zero).Magnitude, 20)
+	local spot = bp
+	for t = 0, 2, 0.05 do
+		local p = bp + bv * t * math.max(1 - Ball.FRICTION * t, 0.3)
+		if ((p - me) * Vector3.new(1, 0, 1)).Magnitude <= speed * t + 1.5 then spot = p break end
+		spot = p
+	end
+	local to = (spot - me) * Vector3.new(1, 0, 1)
+	if to.Magnitude > 0.5 then S.chaseMove = to.Unit end
+	S.chaseStatus = ("Chasing loose ball %.1f studs away"):format(d)
+end
+
+local function jumpStep(me, myE, w)
+	if not cfg.autoJump or S.isKeeper or not (me and myE and w) then return end
+	if os.clock() - (S.lastJump or 0) < 1.1 then return end
+	local side = w:get(myE, Comp.side)
+	if side ~= Match.WEST and side ~= Match.EAST then return end
+	local _, holder, bp, bv = looseBall(w)
+	if holder or not bp or not bv then return end
+	local flat = bv * Vector3.new(1, 0, 1)
+	if flat.Magnitude < 30 then return end
+	local goal = Match.goal_of(side)
+	if (goal.X - bp.X) * flat.X <= 0 then return end
+	local rel = (me - bp) * Vector3.new(1, 0, 1)
+	local t = rel:Dot(flat) / flat:Dot(flat)
+	if t < 0.05 or t > 0.35 then return end
+	if (rel - flat * t).Magnitude > Header.RADIUS then return end
+	local dy = bp.Y + bv.Y * t - 0.5 * Ball.GRAVITY * t * t - me.Y
+	if dy < 0.5 or dy > 6 then return end
+	local ok, left = pcall(Cooldown.remaining, "jump")
+	if ok and (left or 0) > 0 then return end
+	S.jumpPress, S.lastJump = true, os.clock()
+	S.jumpStatus = ("Jumped at a shot (%.2fs out, %.1f above)"):format(t, dy)
+end
+
+local function passStep(me, myE, w)
+	if not cfg.gkPass or not S.isKeeper or not (me and myE and w) then S.heldSince = nil return end
+	local _, holder = looseBall(w)
+	if holder ~= myE then S.heldSince = nil return end
+	local now = os.clock()
+	S.heldSince = S.heldSince or now
+	if now - S.heldSince < 0.6 or now - (S.lastPass or 0) < 2 then return end
+	local side = w:get(myE, Comp.side)
+	local mates, foes = {}, {}
+	for e in w:query(Comp.CHARACTER) do
+		local p = e ~= myE and entPos(w, e)
+		if p then table.insert(w:get(e, Comp.side) == side and mates or foes, p) end
+	end
+	local best, bestD, open
+	for _, p in ipairs(mates) do
+		local free = true
+		for _, f in ipairs(foes) do
+			if ((f - p) * Vector3.new(1, 0, 1)).Magnitude < 7 then free = false break end
+		end
+		local d = ((p - me) * Vector3.new(1, 0, 1)).Magnitude
+		if (free and not open) or (free == (open or false) and (not bestD or d > bestD)) then best, bestD, open = p, d, free end
+	end
+	if not best then S.passStatus = "No teammate to pass to" return end
+	local to = (best - me) * Vector3.new(1, 0, 1)
+	if to.Magnitude < 1 then return end
+	S.passAim, S.passAimUntil = to.Unit, now + 0.6
+	S.passPressAt, S.passReleaseAt, S.lastPass = now + 0.03, now + 0.2, now
+	S.passStatus = ("Passed to a teammate %.0f studs away%s"):format(bestD, open and "" or " (marked)")
+end
+
+local function posStep()
+	if cfg.autoPos == "Off" or os.clock() - (S.lastPick or 0) < 2 then return end
+	S.lastPick = os.clock()
+	local want = cfg.autoPos == "Goalkeeper" and Match.GK_SLOT or 1
+	pcall(function()
+		if not Lineup.seated() then
+			if Lineup.wish() ~= (want == Match.GK_SLOT) then Lineup.wish(want == Match.GK_SLOT) end
+			return
+		end
+		local taken = Lineup.taken() or {}
+		if Lineup.slot() ~= want and not taken[want] then Lineup.pick(want) end
+	end)
 end
 
 local lastSolve = 0
 table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
+	if os.clock() - (S.prunedAt or 0) > 5 then
+		S.prunedAt = os.clock()
+		for _, t in ipairs({ S.track, S.dribbledAt }) do
+			for m in pairs(t) do if not m.Parent then t[m] = nil end end
+		end
+	end
 	for _, m in ipairs(humanoids()) do
 		local p = m:GetPivot().Position
 		local tr = S.track[m]
@@ -822,7 +963,7 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 	if cfg.dribble and os.clock() - (S.lastDrib or 0) > 0.25 then
 		local me, myE, w = myPos()
 		local ball = ballPos()
-		if me and w and ball and (ball - me).Magnitude < 4.5 then
+		if me and w and ball and (ball - me).Magnitude < 6 then
 			local now = Clock.server()
 			local live = Contest.TACKLE_STARTUP + Contest.TACKLE_WINDOW + 0.15
 			local ms = w:get(myE, Comp.side)
@@ -834,7 +975,7 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 					local p, dir = entPos(w, e), aimOf(w, e)
 					local to = p and (me - p) * Vector3.new(1, 0, 1)
 					local along = to and to.Magnitude
-					if along and along < Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 2 and (along < 3 or not dir or dir:Dot(to.Unit) > 0.3) then
+					if along and along < Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 3 and (along < 3 or not dir or dir:Dot(to.Unit) > 0.3) then
 						S.counteredAt[e] = act.at
 						S.counterTackleAt = act.at
 						S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
@@ -877,6 +1018,13 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 		end
 		S.ballPrevPos = bp
 		lockStep(me)
+		do
+			local _, myE, w = myPos()
+			chaseStep(me, myE, w)
+			jumpStep(me, myE, w)
+			passStep(me, myE, w)
+		end
+		posStep()
 
 		if cfg.tackle and not S.isKeeper and me and os.clock() - (S.lastTackle or 0) > 0.3 then
 			local carrier = findCarrier()
@@ -888,9 +1036,16 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 				local w = S.world
 				local ce = w and entityOf(w, carrier)
 				local act = ce and w:get(ce, Comp.action)
-				local dribbling = act and act.at and Dribbles.acting(act.kind) and Clock.server() - act.at < 1.1
+
+				if act and act.at and Dribbles.acting(act.kind) then S.dribbledAt[carrier] = act.at end
+				local age = S.dribbledAt[carrier] and Clock.server() - S.dribbledAt[carrier]
+				local safeAt = Contest.DRIBBLE_IFRAMES + 0.05
+				local dribbling = age and age < safeAt
+				local punish = age and age >= safeAt and age < safeAt + 1
 				if dribbling and now0 <= cfg.tackleRange then
 					S.tackleStatus = "Carrier is dribbling - waiting so you don't get countered"
+				elseif cfg.tackleMode == "After Dribble" and not punish and now0 <= cfg.tackleRange then
+					S.tackleStatus = "Waiting for the carrier to use their dribble"
 				elseif now0 <= cfg.tackleRange and tackleReady() then
 					local dir, dist, tt = interceptDir(me, cp, (tr and tr.vel or Vector3.zero) * Vector3.new(1, 0, 1))
 					if dir then
@@ -1006,22 +1161,32 @@ toggle(drib, "Auto Dribble", "dribble")
 liveLabel(drib, function() return S.dribbleStatus or "Dribbles only when an opponent actually slides at you" end)
 local tack = playTab:Section({ name = "Auto Tackle", side = "right" })
 toggle(tack, "Auto Tackle", "tackle")
+tack:Dropdown({ name = "Tackle Timing", items = { "Instant", "After Dribble" }, default = cfg.tackleMode, NoSave = true, Callback = setCfg("tackleMode") })
 slider(tack, "Lock-on Range", 6, 20, "tackleRange")
 liveLabel(tack, function() return S.tackleStatus or "Locks onto the ball carrier and slides only when the hit is certain" end)
 local lock = playTab:Section({ name = "Defensive Lock-On", side = "right" })
 toggle(lock, "Lock-On", "lockOn")
-lock:Dropdown({ name = "Mode", items = { "Hold Key", "Always" }, default = cfg.lockMode, NoSave = true, Callback = setCfg("lockMode") })
-lock:Keybind({ name = "Hold Key", default = Enum.KeyCode[cfg.lockKey] or Enum.KeyCode.V, NoSave = true, Callback = function(k) setCfg("lockKey")(k.Name) end })
+lock:Dropdown({ name = "Mode", items = { "Hold Key", "Toggle", "Always" }, default = cfg.lockMode, NoSave = true, Callback = setCfg("lockMode") })
+lock:Keybind({ name = "Lock Key", default = Enum.KeyCode[cfg.lockKey] or Enum.KeyCode.V, NoSave = true, Callback = function(k) setCfg("lockKey")(k.Name) end })
 slider(lock, "Range", 10, 60, "lockRange")
 liveLabel(lock, function() return S.lockStatus or "Runs you goal-side of the ball carrier; pair it with Auto Tackle" end)
+local loose = playTab:Section({ name = "Loose Ball", side = "left" })
+toggle(loose, "Auto Chase Loose Ball", "chase")
+slider(loose, "Chase Range", 10, 80, "chaseRange")
+toggle(loose, "Auto Jump Block", "autoJump")
+liveLabel(loose, function() return S.chaseStatus or S.jumpStatus or "Runs onto loose balls and jumps into shots flying past you" end)
 
 local gkTab = win:Tab({ name = "Keeper", icon = "lucide:shield" })
 local gk = gkTab:Section({ name = "Auto Keeper", side = "left" })
 toggle(gk, "Auto Save (dive)", "save")
 toggle(gk, "Auto Position (experimental)", "gkPosition")
+toggle(gk, "Auto Pass (farthest open teammate)", "gkPass")
 gk:Label({ name = "Works when you're the goalkeeper. Dives at the last moment toward where the ball (curve included) will cross your line." })
 local gkStat = gkTab:Section({ name = "Status", side = "right" })
 liveLabel(gkStat, function() return S.gkStatus or "Waiting" end)
+liveLabel(gkStat, function() return S.passStatus or "Auto pass waits for the ball in your hands" end)
+local pos = gkTab:Section({ name = "Lineup", side = "left" })
+pos:Dropdown({ name = "Auto Pick Position", items = { "Off", "Striker", "Goalkeeper" }, default = cfg.autoPos, NoSave = true, Callback = setCfg("autoPos") })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local info = miscTab:Section({ name = "Info", side = "left" })
@@ -1030,8 +1195,34 @@ info:Label({ name = "Hide or show the menu with RightControl (phones: tap the EH
 local actions = miscTab:Section({ name = "Script", side = "right" })
 actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
 
+local lockGui = Instance.new("ScreenGui")
+lockGui.Name, lockGui.ResetOnSpawn, lockGui.DisplayOrder = "SSPLock", false, 50
+local lockBtn = Instance.new("TextButton")
+lockBtn.Size, lockBtn.Position = UDim2.fromOffset(76, 40), UDim2.new(1, -96, 0.45, 0)
+lockBtn.BackgroundColor3, lockBtn.BackgroundTransparency = Color3.fromRGB(20, 20, 24), 0.25
+lockBtn.TextColor3, lockBtn.Font, lockBtn.TextSize = Color3.new(1, 1, 1), Enum.Font.GothamBold, 14
+lockBtn.Draggable, lockBtn.Active = true, true
+Instance.new("UICorner", lockBtn).CornerRadius = UDim.new(0, 8)
+lockBtn.Parent = lockGui
+lockGui.Parent = screen and screen.Parent or (gethui and gethui() or game:GetService("CoreGui"))
+S.lockGui = lockGui
+table.insert(S.conns, lockBtn.Activated:Connect(function() S.lockActive = not S.lockActive end))
+table.insert(S.conns, UIS.InputBegan:Connect(function(input, gp)
+	if gp or UIS:GetFocusedTextBox() or cfg.lockMode ~= "Toggle" then return end
+	if input.KeyCode.Name == cfg.lockKey then S.lockActive = not S.lockActive end
+end))
+task.spawn(function()
+	while alive() do
+		lockBtn.Visible = cfg.lockOn and cfg.lockMode ~= "Always" and UIS.TouchEnabled
+		lockBtn.Text = S.lockActive and "LOCK: ON" or "LOCK: OFF"
+		lockBtn.BackgroundColor3 = S.lockActive and Color3.fromRGB(150, 20, 20) or Color3.fromRGB(20, 20, 24)
+		task.wait(0.15)
+	end
+end)
+
 function S.Unload()
 	S.sol = nil
+	if S.lockGui then S.lockGui:Destroy() end
 	if G.SSPAim == S then G.SSPAim = nil end
 	for _, c in ipairs(S.conns) do c:Disconnect() end
 	if S.marker then S.marker:Destroy() end

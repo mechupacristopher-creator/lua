@@ -155,7 +155,27 @@ local function label(parent, props)
 	props.TextColor3 = props.TextColor3 or Theme.Text
 	props.TextSize = props.TextSize or 13
 	props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
-	return new("TextLabel", props)
+	local fit = props.TextTruncate == Enum.TextTruncate.AtEnd
+	if fit then props.TextTruncate, props.TextWrapped = nil, true end
+	local l = new("TextLabel", props)
+	if fit then
+		local row = l.Size.Y.Scale == 1 and l.Size.Y.Offset == 0 and parent:IsA("GuiObject") and parent.Size.Y.Scale == 0 and parent
+		local baseH = row and row.Size.Y.Offset
+		local function refit()
+			local need = l.TextBounds.Y
+			if row then
+				local s = row.Size
+				local h = math.max(baseH, math.ceil(need) + 12)
+				if s.Y.Offset ~= h then row.Size = UDim2.new(s.X.Scale, s.X.Offset, 0, h) end
+			elseif need > l.AbsoluteSize.Y + 1 and l.TextSize > 9 then
+				l.TextSize -= 1
+			end
+		end
+		l:GetPropertyChangedSignal("TextBounds"):Connect(refit)
+		l:GetPropertyChangedSignal("AbsoluteSize"):Connect(refit)
+		task.defer(refit)
+	end
+	return l
 end
 
 local seq = 0
