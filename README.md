@@ -29,6 +29,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Hypershot](https://www.roblox.com/games/17516596118/) | [`Hypershot`](Hypershot) |
 | Eze Hub | [AKAYUKI: Steel Blossoms Red](https://www.roblox.com/games/137434708718714/) | [`AKY`](AKY) |
 | Eze Hub | [Brutal PVP](https://www.roblox.com/games/116117480695013/) | [`BP`](BP) |
+| Eze Hub | [fight in a town](https://www.roblox.com/games/8839087061/) | [`FIAT`](FIAT) |
 
 ## Other games
 
