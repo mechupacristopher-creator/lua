@@ -1,4 +1,4 @@
-local VERSION = "1.3.0"
+local VERSION = "1.4.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -63,6 +63,8 @@ local cfg = {
 	wallNoLoss = false, wallInf = false,
 	noCooldowns = false, noLandLock = false, longSlide = false, noFallRagdoll = false,
 	esp = false, espInfo = true, espMax = 300,
+	autoGrab = false, grabRange = 5,
+	vaultEsp = false, vaultAuto = false,
 }
 pcall(function()
 	if isfile and isfile(CFG_FILE) then
@@ -400,21 +402,61 @@ local function onWeaved(d)
 	if at <= 0 then go() else task.delay(at, go) end
 end
 
+local GRAB = C.Grab or {}
+local lastGrab = -math.huge
+local function grabReady()
+	return Combat.grab ~= nil and os.clock() - lastGrab >= (GRAB.Every or 30)
+end
+local function tryGrab(id)
+	if not Combat.canAct() or protected(id) or not select(2, pcall(Combat.ready)) then return false end
+	local me, p = myRoot(), posOf(id)
+	if me and p then me.CFrame = CFrame.lookAt(me.Position, Vector3.new(p.X, me.Position.Y, p.Z)) end
+	pcall(Combat.grab)
+	if Combat.canAct() and select(2, pcall(Combat.ready)) then return false end
+	lastGrab = os.clock()
+	return true
+end
+
 local function onHit(d)
 	local me = myId()
 	if not me then return end
 	if d.target == me then note(tostring(d.attacker) .. (bit32.band(d.flags or 0, 4) ~= 0 and " >>> PERFECT DODGE" or (" HIT YOU dmg " .. tostring(d.damage)))) end
 	if bit32.band(d.flags or 0, 4) ~= 0 then
 		bump(d.attacker)
-		if cfg.punish and d.target == me and d.attacker ~= me then
-			local deadline = os.clock() + SLIP_STUN - myStart(cfg.punishMove) - ping() * 0.5
+		if (cfg.punish or cfg.autoGrab) and d.target == me and d.attacker ~= me then
+			local t0 = os.clock() - ping() * 0.5
+			local grabBy = t0 + SLIP_STUN - ((GRAB.Window and GRAB.Window[1]) or 0.25)
+			local hitBy = t0 + SLIP_STUN - myStart(cfg.punishMove)
 			task.spawn(function()
-				while alive() and cfg.punish and os.clock() < deadline do
-					if distTo(d.attacker) <= hitReach() and attack(d.attacker, cfg.punishMove) then return end
+				while alive() and os.clock() < math.max(grabBy, hitBy) do
+					local dist = distTo(d.attacker)
+					if cfg.autoGrab and grabReady() and os.clock() < grabBy and dist <= cfg.grabRange then
+						if tryGrab(d.attacker) then note("grab punish") return end
+					elseif cfg.punish and os.clock() < hitBy and dist <= hitReach() and attack(d.attacker, cfg.punishMove) then
+						return
+					end
 					task.wait(0.03)
 				end
 			end)
 		end
+	end
+end
+
+local VC = Config.Vault
+local paperTags, paperSent, vaultTried, keypad = {}, {}, "", nil
+local function vaultCode()
+	local c = LP:GetAttribute("VaultCode")
+	return type(c) == "string" and c or ""
+end
+local function havePaper(n)
+	local bits = LP:GetAttribute("VaultPapers")
+	return type(bits) == "number" and bit32.band(bits, bit32.lshift(1, n - 1)) ~= 0
+end
+local function findKeypad()
+	if keypad and keypad.Parent then return keypad end
+	local map = workspace:FindFirstChild("Map")
+	for _, d in ipairs(map and map:GetDescendants() or {}) do
+		if d.Name == VC.Keypad.Model and d:IsA("Model") then keypad = d return d end
 	end
 end
 
@@ -484,6 +526,65 @@ task.spawn(function()
 end)
 
 task.spawn(function()
+	while alive() and VC and VC.Enabled ~= false do
+		task.wait(0.25)
+		local mr = myRoot()
+		local folder = workspace:FindFirstChild(VC.Papers.Store .. "Papers") or workspace:FindFirstChild("VaultPapers")
+		local seen = {}
+		for _, part in ipairs(folder and folder:GetChildren() or {}) do
+			local n = part:GetAttribute("Paper")
+			if type(n) == "number" and part:IsA("BasePart") then
+				seen[part] = true
+				local got = havePaper(n)
+				local dist = mr and (part.Position - mr.Position).Magnitude or math.huge
+				local tag = paperTags[part]
+				if cfg.vaultEsp then
+					if not tag then
+						tag = Instance.new("BillboardGui")
+						tag.Size = UDim2.fromOffset(160, 30)
+						tag.StudsOffset = Vector3.new(0, 2, 0)
+						tag.AlwaysOnTop = true
+						tag.Adornee = part
+						local t = Instance.new("TextLabel")
+						t.Name = "T"
+						t.BackgroundTransparency = 1
+						t.Size = UDim2.fromScale(1, 1)
+						t.Font = Enum.Font.GothamBold
+						t.TextSize = 14
+						t.TextStrokeTransparency = 0.3
+						t.Parent = tag
+						tag.Parent = espRoot
+						paperTags[part] = tag
+					end
+					tag.T.Text = string.format("CODE PAPER %d  %dm%s", n, math.floor(dist), got and "  (have)" or "")
+					tag.T.TextColor3 = got and Color3.fromRGB(150, 150, 150) or Color3.fromRGB(255, 220, 90)
+				elseif tag then
+					tag:Destroy()
+					paperTags[part] = nil
+				end
+				if cfg.vaultAuto and not got and dist <= VC.Papers.Reach - 1 and os.clock() - (paperSent[n] or 0) > 2 then
+					paperSent[n] = os.clock()
+					pcall(function() Packets.VaultPaper:send({ paper = n }) end)
+					note("vault paper " .. n)
+				end
+			end
+		end
+		for part, tag in pairs(paperTags) do if not seen[part] then tag:Destroy() paperTags[part] = nil end end
+		local code = vaultCode()
+		if cfg.vaultAuto and #code == VC.Digits and not code:find("_", 1, true) and code ~= vaultTried and mr then
+			local kp = findKeypad()
+			if kp and (kp:GetPivot().Position - mr.Position).Magnitude <= VC.Keypad.Reach - 0.5 then
+				vaultTried = code
+				task.spawn(function()
+					local ok, a, b = pcall(function() return Packets.VaultTry:call({ code = code }) end)
+					note("vault try " .. code .. " -> " .. tostring(ok) .. " " .. tostring(a) .. " " .. tostring(b))
+				end)
+			end
+		end
+	end
+end)
+
+task.spawn(function()
 	while alive() do
 		task.wait(0.5)
 		if cfg.autoFists then
@@ -549,6 +650,11 @@ msec:Toggle({ name = "No Hard Landing Lock", default = cfg.noLandLock, Callback 
 msec:Toggle({ name = "Endless Slide", default = cfg.longSlide, Callback = function(v) cfg.longSlide = v applyMoves() save() end })
 msec:Toggle({ name = "No Fall Ragdoll", default = cfg.noFallRagdoll, Callback = function(v) cfg.noFallRagdoll = v applyMoves() save() end })
 
+local asec = tab:Section({ name = "Auto Grab", side = "left" })
+toggle(asec, "Auto Grab After Perfect Dodge", "autoGrab")
+slider(asec, "Grab Range (studs)", "grabRange", 3, 7)
+asec:Label({ name = "Grab goes first after a perfect dodge. Auto Punish hits instead while grab is on its 30s cooldown or the attacker is out of grab range." })
+
 local hsec = tab:Section({ name = "Hitbox", side = "left" })
 hsec:Toggle({ name = "Hitbox Extender", default = cfg.hitbox, Callback = function(v) cfg.hitbox = v applyHitbox() save() end })
 hsec:Slider({ name = "Extra Reach (studs)", min = 0, max = 3, default = cfg.hitReach, decimals = 1, Callback = function(v) cfg.hitReach = v applyHitbox() save() end })
@@ -561,6 +667,11 @@ toggle(esec, "Player ESP", "esp")
 toggle(esec, "Show Name / HP / Distance / Style", "espInfo")
 slider(esec, "Max Distance", "espMax", 50, 1000)
 esec:Label({ name = "Color goes green to red with health." })
+
+local vsec = vtab:Section({ name = "Vault Code", side = "right" })
+toggle(vsec, "Show Code Papers", "vaultEsp")
+toggle(vsec, "Auto Take Papers + Enter Code", "vaultAuto")
+vsec:Label({ name = "Each paper gives one digit. Walk near papers, then near the bunker keypad." })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:settings" })
 local hub = miscTab:Section({ name = "Hub", side = "left" })

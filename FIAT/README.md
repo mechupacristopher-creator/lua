@@ -21,6 +21,7 @@ Toggle the panel with **RightControl**. Fists must be out (key 1) for the combat
 **Punish**
 - Auto Punish after a perfect dodge (Heavy or M1)
 - Auto Hit Wasted Dashes: hits enemies right after their dash ends, only if they land in reach
+- Auto Grab After Perfect Dodge: grabs the stunned attacker first; punish hits instead while grab is on cooldown or out of range
 - Keep Fists Out
 
 **Parkour**
@@ -34,6 +35,10 @@ Toggle the panel with **RightControl**. Fists must be out (key 1) for the combat
 
 **Visuals**
 - Player ESP with health-colored outline and name / HP / distance / style tag
+
+**Vault Code**
+- Shows the code papers around the map
+- Auto takes papers you walk past and enters the code when you reach the bunker keypad
 
 **Hitbox**
 - Hitbox Extender with extra reach / width sliders
