@@ -25,10 +25,10 @@ Hide or show the menu with **RightControl** (phones: tap the **EH** button). The
 - Show Target marker and a last-shot readout
 
 **Keeper**
-- Auto Save: when you're the goalkeeper, predicts where the shot (curve included) crosses your line and dives at the last moment
+- Auto Save: when you're the goalkeeper, predicts where the shot (curve included) crosses your line and dives at the last moment; only dives for shots on target, leaps for high balls coming straight at you, and dives at attackers who get within 7 studs of your goal
 - Shooter read: reads the opponent's real aim (body rotation + replicated aim offset) while they hold or charge the ball and shows where on your line they're aiming
-- Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle where the ball is heading (only when you're not moving yourself)
-- Auto Pass: with the ball in your hands, passes to the farthest teammate nobody is marking
+- Auto Position (off by default): moves along your line toward where the shooter is aiming, blended with covering the angle where the ball is heading, and runs out for slow loose balls near your goal when you're closest (only when you're not moving yourself)
+- Auto Pass: with the ball in your hands, passes to the farthest teammate nobody is marking, even when a closer teammate stands in the same line
 - Auto Pick Position: grabs the Striker or Goalkeeper slot in the lineup whenever it's free
 
 **Dribble**
@@ -43,4 +43,6 @@ Hide or show the menu with **RightControl** (phones: tap the **EH** button). The
 
 - Everything starts **off**; settings are stored in `ssp_aim_cfg.json` in your executor's workspace.
 - Running the script again replaces the previous copy.
+- While any auto feature is on, the game won't tag you as AFK for letting the script play.
+- Light on performance: the game data is looked up once instead of over and over in lobbies and at match start.
 - Aim is solved with the game's own ball physics, so it follows your shot traits.

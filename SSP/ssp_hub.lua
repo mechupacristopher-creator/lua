@@ -1,4 +1,4 @@
-local VERSION = "1.11.0"
+local VERSION = "1.11.1"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -33,6 +33,7 @@ local Control = require(RS.client.input.control)
 local Net = require(RS.client.net)
 local Dribbles = require(RS.shared.play.dribbles)
 local Header = require(RS.shared.play.header)
+local SharedPass = require(RS.shared.play.pass)
 if setthreadidentity then pcall(setthreadidentity, 8) end
 
 local cfg = {
@@ -178,33 +179,41 @@ local function volleyLaunch(m, side)
 	end
 end
 
+local function scanWorld()
+	S.worldScanAt = os.clock()
+	local best, bestScore
+	for _, t in ipairs(getgc(true)) do
+		if type(t) == "table" and rawget(t, "entity_index") ~= nil and rawget(t, "query") ~= nil then
+			local ok, score = pcall(function()
+				local sc = 1
+				for _ in t:query(CComp.OWNED) do sc += 2 break end
+				for _ in t:query(Comp.FOOTBALL) do sc += 1 break end
+				return sc
+			end)
+			if ok and (not bestScore or score > bestScore) then best, bestScore = t, score end
+		end
+	end
+	if best then S.world, S.worldOwnedAt = best, os.clock() end
+	return best
+end
+
 local function findWorld()
 	local w = S.world
 	if w then
-		local ok, has = pcall(function() for _ in w:query(Comp.CHARACTER) do return true end end)
-		if ok and has then return w end
-	end
-
-	if os.clock() - (S.worldScanAt or 0) < (w and 15 or 5) then return nil end
-	S.world = nil
-	S.worldScanAt = os.clock()
-	local fallback
-	for _, t in ipairs(getgc(true)) do
-		if type(t) == "table" and rawget(t, "entity_index") ~= nil and rawget(t, "query") ~= nil then
-			local ok, ball, char = pcall(function()
-				local b, c = false, false
-				for _ in t:query(Comp.FOOTBALL) do b = true break end
-				for _ in t:query(CComp.OWNED) do c = true break end
-				return b, c
-			end)
-			if ok and char then
-				if ball then S.world = t return t end
-				fallback = fallback or t
-			end
+		local ok, has = pcall(function() for _ in w:query(CComp.OWNED) do return true end end)
+		if not ok then
+			S.world, w = nil, nil
+		elseif has then
+			S.worldOwnedAt = os.clock()
+			return w
+		elseif os.clock() - (S.worldOwnedAt or 0) > 30 and os.clock() - (S.worldScanAt or 0) > 60 then
+			w = scanWorld()
 		end
+		local ok2, hasChar = pcall(function() for _ in w:query(Comp.CHARACTER) do return true end end)
+		return ok2 and hasChar and w or nil
 	end
-	S.world = fallback
-	return fallback
+	if os.clock() - (S.worldScanAt or 0) < 10 then return nil end
+	return scanWorld()
 end
 
 local function myEntity(w)
@@ -500,8 +509,8 @@ end
 
 local function fireContest(dir, now)
 	S.tackleDir = dir
-	S.steerUntil = now + PRESS_DELAY + 0.11
-	S.pressAt, S.pressUntil = now + PRESS_DELAY, now + PRESS_DELAY + 0.06
+	S.steerUntil = now + PRESS_DELAY + (S.isKeeper and 0.17 or 0.11)
+	S.pressAt, S.pressUntil = now + PRESS_DELAY, now + PRESS_DELAY + (S.isKeeper and 0.12 or 0.06)
 	S.lastTackle = now
 end
 
@@ -556,11 +565,13 @@ local function readShooter(w, me, side, holder, bp, goal, lineX)
 	if not best then return nil end
 	local dir = aimOf(w, best)
 	if not dir or math.abs(dir.X) < 0.05 or (goal.X - bp.X) * dir.X <= 0 then
-		return { kind = bestKind, onTarget = false }
+		return { kind = bestKind, onTarget = false, entity = best }
 	end
 	local z = bp.Z + dir.Z * (lineX - bp.X) / dir.X
-	return { kind = bestKind, z = z, onTarget = math.abs(z) < HALF_W + 3 }
+	return { kind = bestKind, z = z, onTarget = math.abs(z) < HALF_W + 3, entity = best }
 end
+
+local RUSH_RANGE = 7
 
 local function keeperStep(now)
 	if not (cfg.save or cfg.gkPosition or cfg.tackle or cfg.lockOn or cfg.chase or cfg.autoJump or cfg.gkPass) then S.gkMove, S.isKeeper = nil, false return end
@@ -596,7 +607,16 @@ local function keeperStep(now)
 			local flat = Vector3.new(hit.X - mePos.X, 0, hit.Z - mePos.Z)
 			local d = flat.Magnitude
 			S.gkStatus = ("Shot incoming: %.2fs, %.1f studs %s, height %.1f"):format(t, d, hit.Z > mePos.Z and "+z" or "-z", hit.Y)
-			local needCatch = d < 2.5 and hit.Y < Keeper.CATCH_RISE
+			local high = hit.Y >= Keeper.CATCH_RISE and hit.Y < BAR + 0.3
+			if cfg.save and high and d < 2.5 and t <= 0.25 and now - (S.lastLeap or 0) > Keeper.LEAP_COOLDOWN and math.abs(hit.Z) < HALF_W then
+				S.jumpPress, S.lastLeap, S.lastDive = true, now, now
+				S.gkStatus = ("Leapt for a high ball (height %.1f, %.2fs out)"):format(hit.Y, t)
+				logShot(("GK LEAP y %.1f t %.2f d %.1f"):format(hit.Y, t, d))
+				S.gkShot = nil
+				return
+			end
+			local needCatch = (d < 2.5 and (hit.Y < Keeper.CATCH_RISE or high)) or math.abs(hit.Z) > HALF_W - 0.2 or hit.Y > BAR + 0.3
+			S.gkShot = { t = t, d = d, y = hit.Y, catch = needCatch, ready = tackleReady(), need = d / Keeper.DIVE_SPEED + Keeper.DIVE_REACTION + 0.06, n = ((S.gkShot and S.gkShot.n) or 0) + 1, first = (S.gkShot and S.gkShot.first) or t }
 			if cfg.save and not needCatch and now - (S.lastDive or 0) > 0.8 and tackleReady() then
 				local needed = d / Keeper.DIVE_SPEED + Keeper.DIVE_REACTION + 0.06
 				if t <= needed and d > 0.3 then
@@ -604,17 +624,52 @@ local function keeperStep(now)
 					fireContest(flat.Unit, now)
 					S.lastDive = now
 					S.gkStatus = ("Dived %.1f studs toward the ball (%.2fs before it crossed)"):format(d, t)
+					logShot(("GK DIVE d %.1f t %.2f y %.1f first seen %.2fs out"):format(d, t, hit.Y, S.gkShot and S.gkShot.first or t))
+					S.gkShot = nil
 					return
 				end
 			end
 			if cfg.gkPosition then
 				local dz = hit.Z - mePos.Z
-				S.gkMove = math.abs(dz) > 0.3 and Vector3.new(0, 0, math.sign(dz)) or nil
+				S.gkMove = math.abs(dz) > 0.6 and Vector3.new(0, 0, math.sign(dz)) or nil
 			end
 			return
 		end
+		if S.gkShot and now - (S.lastDive or 0) < 1 then S.gkShot = nil end
+		if S.gkShot then
+			local g = S.gkShot
+			logShot(("GK NO DIVE frames %d first %.2f last t %.2f need %.2f d %.1f y %.1f catch %s ready %s save %s"):format(g.n, g.first, g.t, g.need, g.d, g.y, tostring(g.catch), tostring(g.ready), tostring(cfg.save)))
+			S.gkShot = nil
+		end
 		local lineX = goal.X - math.sign(goal.X) * depth
+		if cfg.gkPosition and not holder and (bv * Vector3.new(1, 0, 1)).Magnitude < 25 and ((bp - goal) * Vector3.new(1, 0, 1)).Magnitude < 25 then
+			local mine = ((bp - mePos) * Vector3.new(1, 0, 1)).Magnitude
+			local first = true
+			for e in w:query(Comp.CHARACTER) do
+				local es = w:get(e, Comp.side)
+				local p = e ~= me and es ~= side and entPos(w, e)
+				if p and ((bp - p) * Vector3.new(1, 0, 1)).Magnitude < mine then first = false break end
+			end
+			if first and mine > 1 then
+				S.gkMove = ((bp - mePos) * Vector3.new(1, 0, 1)).Unit
+				S.gkStatus = ("Collecting the loose ball %.1f studs away"):format(mine)
+				return
+			end
+		end
 		local read = readShooter(w, me, side, holder, bp, goal, lineX)
+		if cfg.save and read and read.entity and now - (S.lastDive or 0) > 0.8 and tackleReady() then
+			local sp = entPos(w, read.entity)
+			local flat = sp and Vector3.new(sp.X - mePos.X, 0, sp.Z - mePos.Z)
+			local nearGoal = sp and ((sp - goal) * Vector3.new(1, 0, 1)).Magnitude < 28
+			if flat and nearGoal and flat.Magnitude < RUSH_RANGE and flat.Magnitude > 0.3 then
+				S.gkMove = nil
+				fireContest(flat.Unit, now)
+				S.lastDive = now
+				S.gkStatus = ("Dived at the %s %.1f studs away"):format(read.kind, flat.Magnitude)
+				logShot(("GK RUSH %s d %.1f"):format(read.kind, flat.Magnitude))
+				return
+			end
+		end
 		local readText = read and (read.z and ("Shooter %s, aiming z %.1f%s"):format(read.kind, read.z, read.onTarget and "" or " (off target)")
 			or ("Shooter %s, not aiming at goal"):format(read.kind)) or "No shooter"
 		if not cfg.gkPosition then S.gkMove, S.gkStatus = nil, "Ready | " .. readText return end
@@ -634,7 +689,7 @@ local function keeperStep(now)
 end
 
 local COUNTER_BACKDATE = 0.3
-local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind, Net.contest.fire, Actions.released }
+local HOOKED = { Look.kick, Look.aim, Look.camera, Power.curve, Power.bend, Shot.fire, KickLead.aim, Actions.pressed, Control.move, Control.throttle, Net.ball_release.fire, Charge.kick, Power.wind, Net.contest.fire, Actions.released, SharedPass.choose, Net.client_device.fire }
 if restorefunction and isfunctionhooked then
 	for _, f in ipairs(HOOKED) do
 		if isfunctionhooked(f) then pcall(restorefunction, f) end
@@ -732,9 +787,12 @@ do
 	oldPressed = hookfunction(Actions.pressed, function(name, ...)
 		local s = st()
 		if name == "dribble" and s and s.dribbleUntil and os.clock() < s.dribbleUntil then return true end
-		if name == "tackle" and s and s.pressAt then
+		if (name == "tackle" or (name == "dive" and s and s.isKeeper)) and s and s.pressAt then
 			local now = os.clock()
-			if now >= s.pressAt and now < s.pressUntil then return true end
+			if now >= s.pressAt and now < s.pressUntil then
+				s.pressHits = (s.pressHits or 0) + 1
+				return true
+			end
 		end
 		if name == "jump" and s and s.jumpPress then
 			s.jumpPress = nil
@@ -746,6 +804,31 @@ do
 		end
 		return oldPressed(name, ...)
 	end)
+
+	local oldChoose
+	oldChoose = hookfunction(SharedPass.choose, function(from, look, cands, ...)
+		local s = st()
+		if s and s.passEntity and os.clock() < (s.passAimUntil or 0) and type(cands) == "table" then
+			for _, c in ipairs(cands) do
+				if type(c) == "table" and c.entity == s.passEntity then return oldChoose(from, look, { c }, ...) end
+			end
+		end
+		return oldChoose(from, look, cands, ...)
+	end)
+
+	local function autoPlaying()
+		return cfg.save or cfg.gkPosition or cfg.lockOn or cfg.chase or cfg.tackle or cfg.dribble or cfg.autoJump or cfg.gkPass
+	end
+	local oldDevice
+	oldDevice = hookfunction(Net.client_device.fire, function(v, ...)
+		if st() and type(v) == "number" and autoPlaying() then v = v % 64 end
+		return oldDevice(v, ...)
+	end)
+	if autoPlaying() then
+		local codes = { [Enum.PreferredInput.KeyboardAndMouse] = 1, [Enum.PreferredInput.Touch] = 2, [Enum.PreferredInput.Gamepad] = 3 }
+		local code = codes[UIS.PreferredInput]
+		if code then pcall(oldDevice, code) end
+	end
 	local oldReleased
 	oldReleased = hookfunction(Actions.released, function(name, ...)
 		local s = st()
@@ -912,21 +995,24 @@ local function passStep(me, myE, w)
 	local mates, foes = {}, {}
 	for e in w:query(Comp.CHARACTER) do
 		local p = e ~= myE and entPos(w, e)
-		if p then table.insert(w:get(e, Comp.side) == side and mates or foes, p) end
+		if p then
+			if w:get(e, Comp.side) == side then table.insert(mates, { e = e, p = p }) else table.insert(foes, p) end
+		end
 	end
-	local best, bestD, open
-	for _, p in ipairs(mates) do
+	local best, bestD, open, bestE
+	for _, m in ipairs(mates) do
+		local p = m.p
 		local free = true
 		for _, f in ipairs(foes) do
 			if ((f - p) * Vector3.new(1, 0, 1)).Magnitude < 7 then free = false break end
 		end
 		local d = ((p - me) * Vector3.new(1, 0, 1)).Magnitude
-		if (free and not open) or (free == (open or false) and (not bestD or d > bestD)) then best, bestD, open = p, d, free end
+		if d <= 150 and ((free and not open) or (free == (open or false) and (not bestD or d > bestD))) then best, bestD, open, bestE = p, d, free, m.e end
 	end
 	if not best then S.passStatus = "No teammate to pass to" return end
 	local to = (best - me) * Vector3.new(1, 0, 1)
 	if to.Magnitude < 1 then return end
-	S.passAim, S.passAimUntil = to.Unit, now + 0.6
+	S.passAim, S.passAimUntil, S.passEntity = to.Unit, now + 0.6, bestE
 	S.passPressAt, S.passReleaseAt, S.lastPass = now + 0.03, now + 0.2, now
 	S.passStatus = ("Passed to a teammate %.0f studs away%s"):format(bestD, open and "" or " (marked)")
 end
