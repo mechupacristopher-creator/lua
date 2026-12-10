@@ -1,4 +1,4 @@
-local VERSION = "1.2.0"
+local VERSION = "1.5.0"
 local CFG_FILE = "bd_hub_cfg.json"
 
 local G = getgenv()
@@ -22,6 +22,8 @@ local Input = require(Iso:WaitForChild("Input"))
 local Config = require(Iso:WaitForChild("Config"))
 local Profile = require(Iso:WaitForChild("Profile"))
 local Core = require(RS:WaitForChild("Packages"):WaitForChild("Core"))
+local Cosmetics = require(Iso:WaitForChild("Cosmetics"))
+local Sim = require(Iso:WaitForChild("Sim"))
 pcall(setthreadidentity, 8)
 
 local FE = Config.FE or 0.8
@@ -32,12 +34,16 @@ local cfg = {
 	block = false, blockRange = 7, blockLead = 300, blockExt = false, blockExtFt = 4,
 	ankle = false, noDribbleCd = false,
 	afkWorld = false, autoClaim = false, antiAfk = false,
+	unlockAll = false, fakeEquip = {},
 }
-local TOGGLES = { "green", "noContest", "steal", "stealExt", "block", "blockExt", "ankle", "noDribbleCd", "afkWorld", "autoClaim", "antiAfk" }
+local TOGGLES = { "green", "noContest", "steal", "stealExt", "block", "blockExt", "ankle", "noDribbleCd", "afkWorld", "autoClaim", "antiAfk", "unlockAll" }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
 if not autoload then
-	for _, k in ipairs(TOGGLES) do cfg[k] = false end
+	for _, k in ipairs(TOGGLES) do
+		if k ~= "unlockAll" then cfg[k] = false end
+	end
 end
+if type(cfg.fakeEquip) ~= "table" then cfg.fakeEquip = {} end
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
 local S = { conns = {}, last = "No shot yet", shots = 0, cfg = cfg, hist = {} }
@@ -48,6 +54,87 @@ local function conn(c) table.insert(S.conns, c) return c end
 local function service(name)
 	local ok, svc = pcall(Core.GetService, name)
 	return ok and svc or nil
+end
+
+local ownCall = Profile.call
+local fakeOwned = {}
+
+local function cosmeticsData()
+	local d = Profile.data
+	local c = type(d) == "table" and d.cosmetics
+	if type(c) == "table" and type(c.owned) == "table" and type(c.equipped) == "table" then return c end
+end
+
+local function reallyOwns(id)
+	local c = cosmeticsData()
+	return c and not fakeOwned[id] and (c.owned[id] or 0) > 0 or Cosmetics.DEFAULT[(Cosmetics.BY_ID[id] or {}).kind or ""] == id
+end
+
+local function applyFakeEquip()
+	local c = cosmeticsData()
+	for kind, id in pairs(cfg.fakeEquip) do
+		local attr = Cosmetics.EQUIP_ATTR[kind]
+		if attr and Cosmetics.BY_ID[id] then
+			if LP:GetAttribute(attr) ~= id then LP:SetAttribute(attr, id) end
+			if c and c.equipped[kind] ~= id then c.equipped[kind] = id end
+		end
+	end
+end
+
+local function syncUnlock()
+	local c = cosmeticsData()
+	if not c then return end
+	local changed = false
+	if cfg.unlockAll then
+		for _, item in ipairs(Cosmetics.LIST) do
+			if type(item) == "table" and item.id and Cosmetics.EQUIP_ATTR[item.kind] and (c.owned[item.id] or 0) <= 0 then
+				c.owned[item.id] = 1
+				fakeOwned[item.id] = true
+				changed = true
+			end
+		end
+		applyFakeEquip()
+	elseif next(fakeOwned) then
+		for id in pairs(fakeOwned) do
+			if c.owned[id] == 1 then c.owned[id] = nil end
+		end
+		table.clear(fakeOwned)
+		changed = true
+	end
+	if changed then pcall(function() Profile.changed:Fire(Profile.data) end) end
+end
+
+local function clearFakeEquip()
+	local c = cosmeticsData()
+	for kind in pairs(cfg.fakeEquip) do
+		local attr = Cosmetics.EQUIP_ATTR[kind]
+		if attr then LP:SetAttribute(attr, Cosmetics.DEFAULT[kind]) end
+		if c then c.equipped[kind] = Cosmetics.DEFAULT[kind] end
+	end
+	table.clear(cfg.fakeEquip)
+	saveCfg()
+end
+
+Profile.call = function(name, kind, id, ...)
+	if name == "equipCosmetic" and cfg.unlockAll and type(id) == "string" and Cosmetics.BY_ID[id] and not reallyOwns(id) then
+		cfg.fakeEquip[kind] = id
+		saveCfg()
+		applyFakeEquip()
+		return { ok = true, profile = Profile.data }
+	end
+	if name == "equipCosmetic" and cfg.fakeEquip[kind] then
+		cfg.fakeEquip[kind] = nil
+		saveCfg()
+	end
+	return ownCall(name, kind, id, ...)
+end
+
+local ownPredict = Sim.predictOwn
+local ownSim
+
+Sim.predictOwn = function(st, own, ...)
+	if type(own) == "table" then ownSim = own end
+	return ownPredict(st, own, ...)
 end
 
 local ownMeter = FX.meter
@@ -115,13 +202,15 @@ local function hasBall(s, pl)
 	return s.ball and s.ball.state == "held" and s.ball.owner == pl.idx
 end
 
-local function pickVt(farthest)
+local function pickVt(farthest, hand)
 	local s, me = S.state, S.me
 	if not s or not me or not s.time then return nil end
 	local bestT, bestD
 	for _, h in ipairs(S.hist) do
 		if s.time - h.t <= 0.45 then
-			local d = (h.x - me.x) ^ 2 + (h.y - me.y) ^ 2
+			local x, y = h.x, h.y
+			if hand then x, y = h.hx, h.hy end
+			local d = (x - me.x) ^ 2 + (y - me.y) ^ 2
 			if not bestD or (farthest and d > bestD) or (not farthest and d < bestD) then bestT, bestD = h.t, d end
 		end
 	end
@@ -130,30 +219,51 @@ end
 
 local spoof = { stealUntil = 0, blockUntil = 0 }
 
-local function towards(own, tx, ty, keep, maxFt)
-	local dx, dy = tx - own[1], ty - own[2]
+local off = { x = 0, y = 0 }
+local DRIFT = 18
+
+local function offsetGoal(s, me, opp)
+	local now = os.clock()
+	local tx, ty, keep, maxFt
+	local b = s.ball
+	if cfg.stealExt and now < spoof.stealUntil and hasBall(s, opp) then
+		local ok, hx, hy = pcall(Sim.handPos, opp)
+		if not ok or type(hx) ~= "number" then hx, hy = opp.x, opp.y end
+		tx, ty, keep, maxFt = hx, hy, 1, cfg.stealExtFt
+	end
+	if not tx then return 0, 0 end
+	local dx, dy = tx - me.x, ty - me.y
 	local d = math.sqrt(dx * dx + dy * dy)
-	if d <= keep then return own end
+	if d <= keep then return 0, 0 end
 	local move = math.min(d - keep, maxFt)
-	local out = table.clone(own)
-	out[1], out[2] = own[1] + dx / d * move, own[2] + dy / d * move
-	return out
+	return dx / d * move, dy / d * move
+end
+
+local function stepOffset(dt, s, me, opp)
+	local gx, gy = 0, 0
+	if s and me and opp and s.phase == "live" then gx, gy = offsetGoal(s, me, opp) end
+	local dx, dy = gx - off.x, gy - off.y
+	local d = math.sqrt(dx * dx + dy * dy)
+	local step = DRIFT * dt
+	if d <= step then
+		off.x, off.y = gx, gy
+	else
+		off.x, off.y = off.x + dx / d * step, off.y + dy / d * step
+	end
+	local cur = math.sqrt(off.x * off.x + off.y * off.y)
+	if cur > 0.5 then
+		S.curPeak = math.max(S.curPeak or 0, cur)
+	elseif cur == 0 and S.curPeak then
+		S.reachPeak, S.curPeak = S.curPeak, nil
+	end
 end
 
 local function editOwn(own)
 	if type(own) ~= "table" or type(own[1]) ~= "number" then return own end
-	local s, me = S.state, S.me
-	if not s or not me then return own end
-	local opp = opponent(s, me)
-	if not opp then return own end
-	local now = os.clock()
-	if cfg.blockExt and now < spoof.blockUntil and (type(opp.gather) == "table" or (s.ball and s.ball.state == "shot")) then
-		return towards(own, opp.x, opp.y, 1.5, cfg.blockExtFt)
-	end
-	if cfg.stealExt and now < spoof.stealUntil and hasBall(s, opp) then
-		return towards(own, opp.x, opp.y, 2, cfg.stealExtFt)
-	end
-	return own
+	if off.x == 0 and off.y == 0 then return own end
+	local out = table.clone(own)
+	out[1], out[2] = own[1] + off.x, own[2] + off.y
+	return out
 end
 
 local function editActions(actions)
@@ -165,7 +275,7 @@ local function editActions(actions)
 		if type(a) == "table" then
 			if defending and a.t == "tap" then
 				spoof.stealUntil = os.clock() + 0.3
-				if cfg.stealExt then a.vt = pickVt(false) or a.vt end
+				if cfg.stealExt then a.vt = pickVt(false, true) or a.vt end
 			elseif defending and a.t == "jump" then
 				spoof.blockUntil = os.clock() + 0.75
 			elseif not defending and cfg.noContest and (a.t == "holdStart" or a.t == "holdEnd") then
@@ -231,16 +341,50 @@ local function setDribbleCd(off)
 	end
 end
 
+task.spawn(function()
+	while alive() do
+		pcall(syncUnlock)
+		task.wait(1)
+	end
+end)
+
+local reachBase = {}
+local function setReach()
+	local p = Config.play
+	if type(p) ~= "table" then return end
+	local want = {
+		reach = cfg.stealExt and cfg.stealExtFt or 0,
+		bRad = cfg.blockExt and cfg.blockExtFt or 0,
+		bFull = cfg.blockExt and cfg.blockExtFt or 0,
+	}
+	for k, add in pairs(want) do
+		if type(p[k]) == "number" then
+			if reachBase[k] == nil then reachBase[k] = p[k] end
+			local v = reachBase[k] + add
+			if p[k] ~= v then p[k] = v end
+		end
+	end
+end
+local function resetReach()
+	for k, v in pairs(reachBase) do Config.play[k] = v end
+	table.clear(reachBase)
+end
+
 local lastSteal, lastBlock, lastAnkle = 0, 0, 0
 conn(RunService.Heartbeat:Connect(function(dt)
 	S.dt = dt
 	setDribbleCd(cfg.noDribbleCd)
+	setReach()
 	local s, me = S.state, S.me
+	local opp, d
+	if s and me and type(s.players) == "table" then opp, d = opponent(s, me) end
+	pcall(stepOffset, dt, s, me, opp)
 	if not s or not me or s.phase ~= "live" or type(s.ball) ~= "table" then return end
-	local opp, d = opponent(s, me)
 	if not opp then return end
 	if s.time then
-		table.insert(S.hist, { t = s.time, x = opp.x, y = opp.y })
+		local ok, hx, hy = pcall(Sim.handPos, opp)
+		if not ok or type(hx) ~= "number" then hx, hy = opp.x, opp.y end
+		table.insert(S.hist, { t = s.time, x = opp.x, y = opp.y, hx = hx, hy = hy })
 		while #S.hist > 0 and s.time - S.hist[1].t > 0.6 do table.remove(S.hist, 1) end
 	end
 	local now = os.clock()
@@ -256,6 +400,17 @@ conn(RunService.Heartbeat:Connect(function(dt)
 		return
 	end
 	local og = opp.gather
+	if cfg.blockExt and type(og) == "table" and not og.oop and ownSim and d <= cfg.blockRange + cfg.blockExtFt and type(s.ball.x) == "number" then
+		local bx, by = s.ball.x, s.ball.y
+		local dx, dy = ownSim.x - bx, ownSim.y - by
+		local m = math.sqrt(dx * dx + dy * dy)
+		if m > 1 then
+			ownSim.x, ownSim.y = bx + dx / m, by + dy / m
+			ownSim.rx, ownSim.ry = ownSim.x, ownSim.y
+			ownSim.vx, ownSim.vy = 0, 0
+			S.tps = (S.tps or 0) + 1
+		end
+	end
 	local blockR = cfg.blockRange + (cfg.blockExt and cfg.blockExtFt or 0)
 	local stealR = cfg.stealRange + (cfg.stealExt and cfg.stealExtFt or 0)
 	if cfg.block and type(og) == "table" and not og.oop and type(og.fill) == "number" and d <= blockR and now - lastBlock > 0.8 then
@@ -302,7 +457,7 @@ end)
 local qot = queue_on_teleport or queueonteleport
 if qot and not G.EzeBDQueued then
 	G.EzeBDQueued = true
-	pcall(qot, 'if not getgenv().EzeBD then getgenv().EzeBDAutoload = true local src = isfile and isfile("bd_hub.lua") and readfile("bd_hub.lua") or game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/BD/bd_hub.lua") loadstring(src)() end')
+	pcall(qot, 'if not getgenv().EzeBD then getgenv().EzeBDAutoload = true loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/BD/bd_hub.lua"))() end')
 end
 
 local VirtualUser = game:GetService("VirtualUser")
@@ -376,10 +531,30 @@ slider(df, "Jump Before Release (ms)", 100, 500, "blockLead")
 local hb = defTab:Section({ name = "Hitbox Extender", side = "right" })
 toggle(hb, "Steal Hitbox", "stealExt")
 slider(hb, "Steal Extra Reach (ft)", 1, 8, "stealExtFt", 1)
-toggle(hb, "Block Hitbox", "blockExt")
-slider(hb, "Block Extra Reach (ft)", 1, 8, "blockExtFt", 1)
+toggle(hb, "Block Teleport", "blockExt")
+slider(hb, "Teleport Extra Range (ft)", 1, 15, "blockExtFt", 1)
 hb:Label({ name = "Works for your own steals and blocks too, not only the auto ones." })
+hb:Label({ name = "When the shooter goes up within block range plus this extra range, you are teleported right next to the ball. Use it with Auto Block." })
+liveLabel(hb, function() return string.format("Last reach used: %.1f ft", S.reachPeak or 0) end)
 liveLabel(hb, function() local t = myStats() return "Steals " .. tostring(t.stl or 0) .. " - Blocks " .. tostring(t.blk or 0) end)
+
+local cosTab = win:Tab({ name = "Cosmetics", icon = "lucide:sparkles" })
+local ua = cosTab:Section({ name = "Unlock All", side = "left" })
+ua:Toggle({ name = "Unlock All Cosmetics", default = cfg.unlockAll, Callback = function(v)
+	setCfg("unlockAll")(v)
+	if not v then pcall(clearFakeEquip) end
+	pcall(syncUnlock)
+end })
+ua:Label({ name = "Every ball, score effect and animation pack shows as owned in the Locker. Equip them there as usual." })
+ua:Label({ name = "Only you see the items you don't really own." })
+ua:Button({ name = "Reset Equipped Items", Callback = function()
+	pcall(clearFakeEquip)
+	Library:create_notification({ name = "Back to your own items", duration = 3 })
+end })
+local ce = cosTab:Section({ name = "Equipped", side = "right" })
+liveLabel(ce, function() return "Ball: " .. tostring(LP:GetAttribute("Ball") or "-") end)
+liveLabel(ce, function() return "Score effect: " .. tostring(LP:GetAttribute("ScoreFX") ~= "" and LP:GetAttribute("ScoreFX") or "default") end)
+liveLabel(ce, function() return "Animations: " .. tostring(LP:GetAttribute("AnimPack") or "-") end)
 
 local farmTab = win:Tab({ name = "Farm", icon = "lucide:coins" })
 local fm = farmTab:Section({ name = "AFK Farm", side = "left" })
@@ -411,8 +586,13 @@ function S.Unload()
 	if FX.meter ~= ownMeter then FX.meter = ownMeter end
 	if Input.poll ~= ownPoll then Input.poll = ownPoll end
 	if FX.flash ~= ownFlash then FX.flash = ownFlash end
+	if Sim.predictOwn ~= ownPredict then Sim.predictOwn = ownPredict end
+	if Profile.call ~= ownCall then Profile.call = ownCall end
+	cfg.unlockAll = false
+	pcall(syncUnlock)
 	if fireClass and ownFire then fireClass.Fire = ownFire end
 	setDribbleCd(false)
+	resetReach()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() Library:Unload() end)
 end
