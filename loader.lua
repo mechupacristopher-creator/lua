@@ -18,6 +18,7 @@ local GAMES = {
 	[10775262400] = { "Brutal PVP", "BP/brutalpvp_hub.lua" },
 	[10772689425] = { "Technical Ragdoll MMA", "RMMA/ragdollmma_hub.lua" },
 	[3347009580] = { "fight in a town", "FIAT/fightinatown_hub.lua" },
+	[10778875696] = { "Rob Rush", "RR/robrush_hub.lua" },
 }
 
 local function notify(text)
