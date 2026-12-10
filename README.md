@@ -31,6 +31,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-cre
 | Eze Hub | [Brutal PVP](https://www.roblox.com/games/116117480695013/) | [`BP`](BP) |
 | Eze Hub | [fight in a town](https://www.roblox.com/games/8839087061/) | [`FIAT`](FIAT) |
 | Eze Hub | [Rob Rush](https://www.roblox.com/games/134478737307892/) | [`RR`](RR) |
+| Eze Hub | [Volley Bomb](https://www.roblox.com/games/98979169190595/) | [`VBOMB`](VBOMB) |
 
 ## Other games
 
