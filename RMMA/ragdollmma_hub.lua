@@ -1,4 +1,4 @@
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local URL = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/RMMA/ragdollmma_hub.lua"
 
 local G = getgenv()
@@ -294,8 +294,8 @@ conn(R.move.OnClientEvent:Connect(function(model, name, _, aimPart)
 	end
 	local opts = {}
 	if cfg.defMode ~= "Slip Only" then
-		table.insert(opts, "high")
-		if cfg.blockLow then table.insert(opts, "low") end
+		if zone == "head" then table.insert(opts, "high")
+		else table.insert(opts, cfg.blockLow and "low" or "high") end
 	end
 	if canSlip then table.insert(opts, "slip") end
 	if #opts == 0 then return end
@@ -324,7 +324,7 @@ conn(R.move.OnClientEvent:Connect(function(model, name, _, aimPart)
 		S.lastRead = name .. " " .. zone .. ": block " .. best
 		S.stats.blocks += 1
 	end
-	brain.pendingDef = { mem = mem[best] or mem.high, untilT = now + life + 0.35, hp0 = nil, done = false }
+	brain.pendingDef = { mem = mem[best] or mem.high, action = best, zone = zone, untilT = now + life + 0.35, hp0 = nil, done = false }
 end))
 
 local function canAttack(me)
@@ -790,8 +790,17 @@ conn(RunService.Heartbeat:Connect(function()
 		pd.hp0 = pd.hp0 or hpSum(me)
 		if hpSum(me) < pd.hp0 - 0.2 then
 			pd.done = true
-			pd.mem.n += 1
-			S.stats.defFails = (S.stats.defFails or 0) + 1
+			local blk, low = me:GetAttribute("Blocking") == true, me:GetAttribute("BlockLow") == true
+			if pd.action ~= "slip" and blk and (pd.zone == "head") ~= low then
+				pd.mem.n += 1
+				pd.mem.ok += 1
+				S.stats.defOk = (S.stats.defOk or 0) + 1
+			elseif pd.action ~= "slip" and not blk then
+				S.stats.unguarded = (S.stats.unguarded or 0) + 1
+			else
+				pd.mem.n += 1
+				S.stats.defFails = (S.stats.defFails or 0) + 1
+			end
 		elseif now >= pd.untilT then
 			pd.done = true
 			pd.mem.n += 1
