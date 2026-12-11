@@ -1,4 +1,4 @@
-local VERSION = "1.8.0"
+local VERSION = "1.8.1"
 local CFG_FILE = "pg_hub_cfg.json"
 
 local G = getgenv()
@@ -116,7 +116,7 @@ local function release(reason, est, lead)
 end
 
 local function calKey(meterType, speed)
-	return (meterType or "") .. ":" .. string.format("%.1f", tonumber(speed) or 0) .. (cfg.serverClock and ":clk" or "")
+	return (meterType or "") .. ":" .. string.format("%.1f", tonumber(speed) or 0) .. (cfg.serverClock and ":clk2" or "")
 end
 
 local function leadMs(meterType, speed)
@@ -132,12 +132,10 @@ local function check()
 	local lead = math.max(leadMs(shot.meterType, shot.speed), 0) / 1000
 	local full = cfg.fullOffset
 	shot.full = full
-	if cfg.serverClock and shot.sst and shot.minD then
-		local stepSize = shot.rate / 60
-		local kTop = (full - shot.m0) / stepSize
-		local clockD = S.clockD and math.min(shot.minD, S.clockD + 0.01) or shot.minD
-		shot.kTop, shot.clockD = kTop, clockD
-		if os.clock() >= shot.sst + kTop / 60 + clockD - lead then release("Auto release", est, lead) end
+	if cfg.serverClock and shot.startC then
+		local kTop = (full - shot.m0) / (shot.rate / 60)
+		shot.kTop = kTop
+		if os.clock() >= shot.startC + kTop / 60 - lead then release("Auto release", est, lead) end
 		return
 	end
 	if (full - est) / shot.rate <= lead then release("Auto release", est, lead) end
@@ -160,12 +158,12 @@ local function logShot(s, timing, contest)
 	local samples = {}
 	for _, p in ipairs(s.samples) do samples[#samples + 1] = string.format("%.0f:%.3f", p[1] * 1000, p[2]) end
 	dbg(string.format(
-		"SHOT type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est %.3f / full %.3f, lead %s ms, ping %.0f, offset %d) | rate=%s speed=%s | clock=%s kTop=%s | userReleaseBlocked=%d | %s",
-		tostring(s.meterType), tostring(s.win), timing and TIMING[timing] or "none", tostring(contest), tostring(s.green or false),
+		"SHOT kind=%s type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est %.3f / full %.3f, lead %s ms, ping %.0f, offset %d) | rate=%s speed=%s | clock=%s kTop=%s | userReleaseBlocked=%d | %s",
+		tostring(s.kind), tostring(s.meterType), tostring(s.win), timing and TIMING[timing] or "none", tostring(contest), tostring(s.green or false),
 		tostring(s.reason or "none"), s.relT and string.format("%.0f", s.relT * 1000) or "-",
 		s.relEst or -1, s.full or -1, s.relLead and string.format("%.0f", s.relLead * 1000) or "-", s.relPing or pingMs, cfg.timingMs,
 		s.rate and string.format("%.3f/s", s.rate) or "-", tostring(s.speed),
-		s.clockD and string.format("%.0fms", s.clockD * 1000) or "none", s.kTop and string.format("%.1f", s.kTop) or "-", s.blocked, why))
+		s.startC and "meter" or "none", s.kTop and string.format("%.1f", s.kTop) or "-", s.blocked, why))
 	dbg("  samples(ms:offset) " .. table.concat(samples, " "))
 end
 
@@ -184,14 +182,8 @@ local function onOffset(char)
 	if not shot.m0 then shot.m0 = mag end
 	shot.steps = (shot.steps or -1) + 1
 	shot.prev, shot.tprev = mag, now
-	if not shot.sst then
-		local sst = tonumber(char:GetAttribute("ShotStartTime"))
-		if sst and sst ~= S.lastSst then shot.sst = sst end
-	end
-	if shot.sst then
-		local d = now - (shot.sst + shot.steps / 60)
-		shot.minD = shot.minD and math.min(shot.minD, d) or d
-	end
+	local start = now - shot.steps / 60
+	shot.startC = shot.startC and math.min(shot.startC, start) or start
 	if shot.steps >= 3 then shot.rate = (mag - shot.m0) / shot.steps * 60 end
 	check()
 end
@@ -202,17 +194,14 @@ end
 
 local function onRegister(model, meterType, win)
 	if model ~= myChar() or not cfg.green then return end
-	shot = { t0 = os.clock(), released = false, samples = {}, blocked = 0, meterType = meterType, win = win }
+	shot = { t0 = os.clock(), released = false, samples = {}, blocked = 0, meterType = tostring(meterType) .. "/" .. tostring(A(model, "Action")), win = win,
+		kind = tostring(A(model, "Action")) .. "/" .. tostring(model:GetAttribute("BaseAnimation")) }
 	lastShot = shot
 	S.status = "Shot in progress"
 end
 
 local function onUnregister(model)
 	if model ~= myChar() then return end
-	if shot and shot.minD and shot.steps and shot.steps >= 6 then
-		S.clockD = S.clockD and (S.clockD * 0.7 + shot.minD * 0.3) or shot.minD
-	end
-	if shot and shot.sst then S.lastSst = shot.sst end
 	shot = nil
 	S.status = "Idle"
 end
@@ -833,7 +822,7 @@ local ag = shootTab:Section({ name = "Auto Green", side = "left" })
 S.greenToggle = ag:Toggle({ name = "Auto Green", default = false, Callback = setCfg("green") })
 ag:Slider({ name = "Timing Offset (ms)", min = -80, max = 80, default = cfg.timingMs, decimals = 0,
 	Callback = function(v) setCfg("timingMs")(math.floor(v + 0.5)) end })
-ag:Toggle({ name = "Server Clock Timing (untested)", default = false, Callback = setCfg("serverClock") })
+ag:Toggle({ name = "Server Clock Timing", default = false, Callback = setCfg("serverClock") })
 ag:Label({ name = "Hold or tap E. Late? Raise the offset. Early? Lower it." })
 local cal = shootTab:Section({ name = "Auto Calibrate", side = "left" })
 cal:Toggle({ name = "Auto Calibrate", default = cfg.autoCal, Callback = setCfg("autoCal") })

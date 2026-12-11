@@ -14,8 +14,8 @@ Toggle the panel with **RightControl**.
 
 **Shooting**
 - Auto Green: hold or tap E and the shot is released for you, with ping compensation
-- Timing Offset slider and Auto Calibrate (learns from every Early / Late result, per meter type and shot speed)
-- Server Clock Timing (untested, off by default): times the release from the server's shot clock instead of the on-screen meter
+- Timing Offset slider and Auto Calibrate (learns from every Early / Late result, separately for each shot type: jumpers, fadeaways, moving shots, layups)
+- Server Clock Timing (off by default, recommended): times the release from the server's meter clock, so it holds up at high ping and on stepbacks and moving shots
 - Auto Shoot with range, Anti Contest (only shoots with open space)
 - Auto Self Lob: throws yourself a lob when you drive at the rim
 - Shot Glide and Gather Glide
@@ -36,7 +36,7 @@ Toggle the panel with **RightControl**.
 
 ## Not tested in a match yet
 
-Server Clock Timing, the combo builder, and the latest guard changes (rim recovery, perimeter gap, dribble-move prediction).
+The combo builder, and the latest guard changes (rim recovery, perimeter gap, dribble-move prediction).
 
 ## Notes
 
