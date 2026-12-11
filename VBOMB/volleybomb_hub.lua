@@ -1,4 +1,4 @@
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 local URL = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/VBOMB/volleybomb_hub.lua"
 
 local G = getgenv()
@@ -28,7 +28,7 @@ local NetFolder = RS.Packages.Net
 local function remote(name) return NetFolder:FindFirstChild(name) end
 
 local cfg = {
-	autoHit = false, hitMode = "Spike", aim = true, serve = true, autoDive = false, autoAbility = false, dodgeShock = false,
+	autoHit = false, hitMode = "Spike", aim = true, serve = true, autoDive = false, autoAbility = false, dodgeShock = false, lift = false,
 	autoFarm = false, marker = false,
 	speed = false, speedMult = 1.3, jump = false, jumpMult = 1.3,
 	buyAbilities = false, abilityList = {}, buyPacks = false, packList = {}, keepCoins = 0,
@@ -89,8 +89,11 @@ local function aimPoint(zs, mine)
 	return best
 end
 
-local function hit(kind, root)
-	if cfg.aim and kind ~= "Toss" then
+local function hit(kind, root, dir)
+	if dir then
+		local p = root.Position
+		root.CFrame = CFrame.lookAt(p, p + dir)
+	elseif cfg.aim and kind ~= "Toss" then
 		local zs = zones()
 		local target = zs and aimPoint(zs, Ball.ZoneAt(zs, root.Position))
 		if target then
@@ -117,28 +120,108 @@ local function jumpSpeed(hum)
 	return math.sqrt(2 * workspace.Gravity * hum.JumpHeight)
 end
 
+local landing
 local function jumpWindow(st, now, root, head, hum)
 	local v0, g = jumpSpeed(hum), workspace.Gravity
 	local top = v0 / g
+	local _, _, seg = landing(st, now)
 	for t = top * 0.6, top * 1.15, 0.02 do
+		local s = (seg and now + t > (st.EndTime or now)) and seg or st
 		local hp = head.Position + Vector3.new(0, v0 * t - 0.5 * g * t * t, 0)
-		local bp = Ball.Contain(Ball.At(st, now + t))
+		local bp = Ball.Contain(Ball.At(s, now + t))
 		local rel = bp.Y - hp.Y
-		if rel >= 0 and rel <= Ball.SpikeSweetSpot - 1 and Ball.VelocityAt(st, now + t).Y < 0 and (bp - hp).Magnitude <= Ball.Ranges.Spike + Ball.Radius - 0.5 then
+		if rel >= 0 and rel <= Ball.SpikeSweetSpot - 1 and Ball.VelocityAt(s, now + t).Y < 0 and (bp - hp).Magnitude <= Ball.Ranges.Spike + Ball.Radius - 0.5 then
 			return true
 		end
 	end
 	return false
 end
 
-local function spikeSpot(st, now, root, head, hum)
+local function spikeSpot(st, now, root, head, hum, zone)
 	local v0, g = jumpSpeed(hum), workspace.Gravity
 	local apex = head.Position.Y + v0 * v0 / (2 * g) + 1.5
 	if (st.EndTime or now) - now > 6 then return end
-	for t = 0, math.min((st.EndTime or now) - now, 6), 0.03 do
+	for t = math.max((st.Time or now) - now, 0), math.min((st.EndTime or now) - now, 6), 0.03 do
 		local bp = Ball.At(st, now + t)
-		if bp.Y <= apex and Ball.VelocityAt(st, now + t).Y < 0 then return bp, t end
+		if bp.Y <= apex and Ball.VelocityAt(st, now + t).Y < 0 and (not zone or Ball.ZoneAt({ zone }, bp, -2)) then return bp, t end
 	end
+end
+
+local function walkReach(st, now, root, hum, mine, slack)
+	slack = slack or 0
+	local left = math.min((st.EndTime or now) - now, 4)
+	local r = Ball.Ranges.Bump + Ball.Radius - 0.7
+	for t = 0, left, 0.03 do
+		local b = Ball.Contain(Ball.At(st, now + t))
+		local dy = b.Y - root.Position.Y
+		if math.abs(dy) < r and Ball.ZoneAt({ mine }, b, 1) then
+			local need = (flat(b) - flat(root.Position)).Magnitude - math.sqrt(r * r - dy * dy)
+			if need + slack <= hum.WalkSpeed * math.max(t - 0.1 - slack / 20, 0) then return b, t end
+		end
+	end
+end
+
+local function divePlan(st, now, root, hum)
+	local lift = Vector3.new(0, 2.5 - root.Size.Y / 2 - hum.HipHeight, 0)
+	local ext = Vector3.new(3.2, 4, 1.6) + Vector3.one * Ball.Radius - Vector3.one * 0.6
+	local lead = LP:GetNetworkPing() / 2
+	for aim = 0.05, 0.5, 0.05 do
+		local gap = flat(Ball.At(st, now + aim)) - flat(root.Position)
+		if gap.Magnitude > 0.5 then
+			local dir = gap.Unit
+			local p, moved = root.Position, 0
+			for t = 0.02, 0.5, 0.02 do
+				local a = t / 0.5
+				local ease = 1 - (1 - a) * (1 - a)
+				moved += (120 + (30 - 120) * ease) * 0.02
+				p = root.Position + dir * moved
+				local box = CFrame.lookAt(p + lift, p + lift + dir) + dir * 2
+				local bp = Ball.Contain(Ball.At(st, now + t + lead))
+				local rel = box:PointToObjectSpace(bp)
+				local low = bp.Y - (root.Position.Y - root.Size.Y / 2 - hum.HipHeight) < 5
+				if low and math.abs(rel.X) <= ext.X and math.abs(rel.Y) <= ext.Y and math.abs(rel.Z) <= ext.Z then
+					return dir, moved
+				end
+			end
+		end
+	end
+end
+
+local function simBump(st, now, dir, zs)
+	local pos = Ball.Contain(Ball.At(st, now))
+	local mods = { Boost = require(Shared.Utils.AbilityUtils).HitScale(LP), Zones = zs }
+	local p, d = Ball.Inside(zs, pos, dir)
+	local ok, s = pcall(Ball.Hits.Bump, st.Multipliers, p, d, now, 1, mods)
+	if not ok or not s then return end
+	for _ = 1, 3 do
+		if not s.Reflect then break end
+		local ok2, nxt = pcall(Ball.Bounce, s)
+		if not ok2 or not nxt then break end
+		s = nxt
+	end
+	return s
+end
+
+local function liftDir(st, now, root, hum, mine, zs)
+	local used = st.HitZone == mine and (st.Hits or 0) or 0
+	if used + 2 > Ball.GetMaxHits() then return end
+	local head = root.Parent:FindFirstChild("Head")
+	if not head then return end
+	local best, bestCost
+	for i = 0, 35 do
+		local a = i / 36 * math.pi * 2
+		local dir = Vector3.new(math.cos(a), 0, math.sin(a))
+		local s = simBump(st, now, dir, zs)
+		if s and (s.EndTime - now) > 1.1 then
+			local land = Ball.At(s, s.EndTime)
+			local spot, t = spikeSpot(s, now, root, head, hum, mine)
+			if spot and t > 0.8 and Ball.ZoneAt({ mine }, land, -1) then
+				local cost = (flat(spot) - flat(root.Position)).Magnitude - hum.WalkSpeed * (t - 0.4)
+				if cost < 0 and (not bestCost or cost < bestCost) then best, bestCost = dir, cost end
+			end
+		end
+	end
+	return best
 end
 
 local function tryAutoHit(now)
@@ -169,7 +252,7 @@ local function tryAutoHit(now)
 				hum:ChangeState(Enum.HumanoidStateType.Jumping)
 				return
 			end
-			if pos.Y - head.Position.Y > -0.5 then return end
+			if pos.Y - head.Position.Y > -0.5 and (st.Reflect or (st.EndTime or now) - now > 0.45) then return end
 		else
 			local rel = pos.Y - head.Position.Y
 			if not Ball.InRange("Spike", head.Position, pos) then return end
@@ -180,14 +263,19 @@ local function tryAutoHit(now)
 	local kind = airborne and "Spike" or "Bump"
 	if now - (BC._lastHit or 0) < Ball.Cooldown(kind) then return end
 	if not Ball.InRange(kind, Ball.Reach(kind, root.Position, char), pos) then return end
-	hit(kind, root)
+	local dir
+	if kind == "Bump" and cfg.lift and cfg.hitMode == "Spike" and not (st.HitBy == LP and st.HitZone == mine) then
+		dir = liftDir(st, now, root, hum, mine, zs)
+		if dir then S.lifts = (S.lifts or 0) + 1 end
+	end
+	hit(kind, root, dir)
 end
 
 local landCache = setmetatable({}, { __mode = "k" })
-local function landing(st, now)
-	if st.Magnet or st.Tornado then return Ball.At(st, now) end
-	local land = landCache[st]
-	if not land then
+landing = function(st, now)
+	if st.Magnet or st.Tornado then return Ball.At(st, now), now end
+	local c = landCache[st]
+	if not c then
 		local s = st
 		for _ = 1, 3 do
 			if not s.Reflect then break end
@@ -195,11 +283,13 @@ local function landing(st, now)
 			if not ok or not nxt then break end
 			s = nxt
 		end
-		land = Ball.At(s, s.EndTime or now)
-		landCache[st] = land
+		c = { Ball.At(s, s.EndTime or now), s.EndTime or now, s }
+		landCache[st] = c
 	end
-	return land
+	return c[1], c[2], c[3]
 end
+
+conn(LP:GetAttributeChangedSignal("InRound"):Connect(function() S.zone = nil end))
 
 local shocks = {}
 conn(workspace.ChildAdded:Connect(function(c)
@@ -272,23 +362,38 @@ local function autoFarm(now)
 		S.status = round == "Main" and "Waiting" or "Waiting for the next round"
 		return
 	end
-	local st, zs = ballInfo()
-	local mine = zs and Ball.ZoneAt(zs, root.Position, 2)
-	if mine then
-		S.zone = mine
-	elseif zs and S.zone and table.find(zs, S.zone) and (flat(S.zone.Position) - flat(root.Position)).Magnitude < 60 then
-		mine = S.zone
-	else
+	local st = ballInfo()
+	local zs = zones()
+	if not zs then
 		S.status = "In round"
 		return
 	end
+	local mine = Ball.ZoneAt(zs, root.Position)
+	if not mine and S.zone and table.find(zs, S.zone) then mine = S.zone end
+	if not mine then
+		local bestD
+		for _, z in ipairs(zs) do
+			local d = (flat(z.Position) - flat(root.Position)).Magnitude
+			if z:GetAttribute("Occupied") and (not bestD or d < bestD) then mine, bestD = z, d end
+		end
+	end
+	if not mine then
+		S.status = "In round"
+		return
+	end
+	S.zone = mine
 	local goal = mine.Position
 	if st and not st.Server then
-		local land = landing(st, now)
+		local land, _, seg = landing(st, now)
 		if Ball.ZoneAt({ mine }, land) then
 			local head = LP.Character:FindFirstChild("Head")
-			local spot = cfg.hitMode == "Spike" and head and spikeSpot(st, now, root, head, hum)
-			goal = spot and Ball.ZoneAt({ mine }, spot) and spot or land
+			local spot, st2 = nil, nil
+			if cfg.hitMode == "Spike" and head then
+				spot, st2 = spikeSpot(st, now, root, head, hum, mine)
+				if not spot and seg ~= st then spot, st2 = spikeSpot(seg, now, root, head, hum, mine) end
+			end
+			if spot and (flat(spot) - flat(root.Position)).Magnitude > hum.WalkSpeed * st2 + 6 then spot = nil end
+			goal = spot or walkReach(st, now, root, hum, mine) or land
 			S.status = "Chasing the bomb"
 		else
 			S.status = "Holding the middle"
@@ -296,11 +401,21 @@ local function autoFarm(now)
 	elseif st and st.Server == LP then
 		S.status = "Serving"
 		return
+	else
+		S.status = "Holding the middle"
+	end
+	if S.status == "Holding the middle" then
+		if os.clock() > (S.wanderAt or 0) then
+			local a = math.random() * math.pi * 2
+			S.wander = Vector3.new(math.cos(a), 0, math.sin(a)) * (1.5 + math.random() * 2.5)
+			S.wanderAt = os.clock() + 1.5 + math.random() * 2
+		end
+		goal = mine.Position + S.wander
 	end
 	local inside = mine.CFrame:PointToObjectSpace(goal)
 	local hx, hz = mine.Size.X / 2 - 1.5, mine.Size.Z / 2 - 1.5
 	goal = mine.CFrame:PointToWorldSpace(Vector3.new(math.clamp(inside.X, -hx, hx), 0, math.clamp(inside.Z, -hz, hz)))
-	if (flat(goal) - flat(root.Position)).Magnitude > 1.5 then
+	if os.clock() > (S.diveHold or 0) and (flat(goal) - flat(root.Position)).Magnitude > 1.5 then
 		hum:MoveTo(Vector3.new(goal.X, root.Position.Y, goal.Z))
 	end
 end
@@ -312,18 +427,37 @@ local function autoDive(now)
 	local _, root, hum = myChar()
 	if not root or not hum or hum.FloorMaterial == Enum.Material.Air or BC:Busy() then return end
 	if S.shockEta and S.shockEta < 2.5 then return end
-	local mine = Ball.ZoneAt(zs, root.Position)
-	local land = landing(st, now)
+	local mine = Ball.ZoneAt(zs, root.Position) or S.zone
+	local land, landT, seg = landing(st, now)
 	if not mine or not Ball.ZoneAt({ mine }, land) then return end
 	if not Ball.CanTouch(st, mine, LP) then return end
-	local left = (st.EndTime or now) - now
-	local gap = flat(land) - flat(root.Position)
-	local dist = gap.Magnitude
-	if left > 0.55 or left < 0.05 or dist < 6 or dist > 32 then return end
-	if dist < hum.WalkSpeed * left + 4 then return end
-	root.CFrame = CFrame.lookAt(root.Position, root.Position + gap.Unit)
+	local left = landT - now
+	if left > 0.6 or left < 0.03 or seg.Time > now + 0.05 then return end
+	if walkReach(seg, now, root, hum, mine, 3) then return end
+	local dir, stopAt = divePlan(seg, now, root, hum)
+	if not dir then return end
+	S.diveHold = os.clock() + 0.15
+	hum:MoveTo(root.Position + dir * 30)
+	local md = hum.MoveDirection
+	if md.Magnitude > 0.1 and md.Unit:Dot(dir) < 0.9 then return end
+	S.dives = (S.dives or 0) + 1
+	root.CFrame = CFrame.lookAt(root.Position, root.Position + dir)
 	pcall(debug.setmemorycategory, "BallController")
+	local start = root.Position
 	pcall(AbilityCtl.Activate, AbilityCtl, "Dive")
+	if not BC._diving then return end
+	local stopConn
+	stopConn = RunService.Heartbeat:Connect(function()
+		if not BC._diving or not root.Parent then stopConn:Disconnect() return end
+		if (flat(root.Position) - flat(start)).Magnitude >= stopAt then
+			for _, c in ipairs(root:GetChildren()) do
+				if c:IsA("LinearVelocity") then c:Destroy() end
+			end
+			local v = root.AssemblyLinearVelocity
+			root.AssemblyLinearVelocity = Vector3.new(0, math.min(v.Y, 0), 0)
+			stopConn:Disconnect()
+		end
+	end)
 end
 
 local AbilityUtils = require(Shared.Utils.AbilityUtils)
@@ -339,10 +473,10 @@ local function autoAbility(now)
 	local _, root, hum = myChar()
 	if not root or not hum then return end
 	local mine = Ball.ZoneAt(zs, root.Position)
-	local land = landing(st, now)
+	local land, landT = landing(st, now)
 	if not mine or not Ball.ZoneAt({ mine }, land) or not Ball.CanTouch(st, mine, LP) then return end
 	if st.HitBy == LP and st.HitZone == mine then return end
-	local left = (st.EndTime or now) - now
+	local left = landT - now
 	local use
 	if SAVES[name] then
 		local dist = (flat(land) - flat(root.Position)).Magnitude
@@ -418,8 +552,8 @@ conn(RunService.Heartbeat:Connect(function()
 	if not alive() then return end
 	local now = workspace:GetServerTimeNow()
 	if cfg.autoFarm then pcall(autoFarm, now) else S.status = "Idle" end
-	if cfg.autoHit or cfg.autoFarm then pcall(tryAutoHit, now) end
 	if cfg.autoDive then pcall(autoDive, now) end
+	if (cfg.autoHit or cfg.autoFarm) and not BC._diving and os.clock() > (S.diveHold or 0) then pcall(tryAutoHit, now) end
 	if cfg.autoAbility then pcall(autoAbility, now) end
 	pcall(applyMovement)
 	if cfg.marker then
@@ -462,6 +596,8 @@ hs:Dropdown({ name = "Hit Type", items = { "Spike", "Bump" }, default = cfg.hitM
 toggle(hs, "Aim Away From Opponents", "aim")
 toggle(hs, "Auto Serve", "serve")
 toggle(hs, "Auto Dive", "autoDive")
+toggle(hs, "Smart Lift", "lift")
+hs:Label({ name = "Auto Dive only dives when walking can't reach the bomb and the dive is sure to connect. Smart Lift: when a bomb comes in too low to spike, it bumps it off your own wall or up into your square, then spikes it, if you have the touches." })
 toggle(hs, "Smart Auto Ability", "autoAbility")
 hs:Label({ name = "Smart Auto Ability fires your equipped ability when it helps: attack abilities right before you hit the bomb, Frozen, Forcefield and Magnet only when the bomb is about to land somewhere you can't reach." })
 hs:Label({ name = "Reads the bomb's flight path. Spike times your jump so you hit it at the perfect height. Auto Dive dives for bombs you can't run to in time. Aim turns you toward the spot of the enemy square that is farthest from them." })
