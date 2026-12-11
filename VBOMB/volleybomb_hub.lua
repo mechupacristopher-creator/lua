@@ -1,4 +1,4 @@
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local URL = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/VBOMB/volleybomb_hub.lua"
 
 local G = getgenv()
@@ -255,9 +255,13 @@ local function tryAutoHit(now)
 			if pos.Y - head.Position.Y > -0.5 and (st.Reflect or (st.EndTime or now) - now > 0.45) then return end
 		else
 			local rel = pos.Y - head.Position.Y
-			if not Ball.InRange("Spike", head.Position, pos) then return end
-			if rel > Ball.SpikeSweetSpot - 0.5 or rel < Ball.SpikeFloor + 0.1 then return end
-			if Ball.Jump(char, root.Position) < Ball.SpikeMinJump + 0.05 then return end
+			local falling = Ball.VelocityAt(st, now).Y < 0
+			local missed = falling and (rel < Ball.SpikeFloor + 0.1 or root.AssemblyLinearVelocity.Y < 0 and Ball.Jump(char, root.Position) < Ball.SpikeMinJump + 0.05)
+			if not missed then
+				if not Ball.InRange("Spike", head.Position, pos) then return end
+				if rel > Ball.SpikeSweetSpot - 0.5 or rel < Ball.SpikeFloor + 0.1 then return end
+				if Ball.Jump(char, root.Position) < Ball.SpikeMinJump + 0.05 then return end
+			end
 		end
 	end
 	local kind = airborne and "Spike" or "Bump"
