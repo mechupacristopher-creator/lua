@@ -1,4 +1,4 @@
-local VERSION = "1.8.1"
+local VERSION = "1.8.2"
 local CFG_FILE = "pg_hub_cfg.json"
 
 local G = getgenv()
@@ -15,7 +15,15 @@ local Stats = game:GetService("Stats")
 local RS = game:GetService("ReplicatedStorage")
 local LP = Players.LocalPlayer
 local Remotes = RS:WaitForChild("Aero"):WaitForChild("AeroRemoteServices")
-local ShootRemote = Remotes.InputService.Release
+local InputFolder = Remotes.InputService
+local function input(new, old)
+	return InputFolder:FindFirstChild(new) or InputFolder:WaitForChild(old)
+end
+local ShootRemote = input("Release", "Shoot")
+local SprintRemote = input("Pace", "Sprint")
+local DribbleRemote = input("Handle", "Dribble")
+local JumpRemote = input("Leap", "Jump")
+local GuardRemote = input("Stance", "HoldG")
 local MeterSvc = Remotes.MeterService
 
 local cfg = {
@@ -257,7 +265,7 @@ end
 local IS = Remotes.InputService
 local sprintHeld = false
 S.onNamecall = function(self, a)
-	if self == IS.Pace then
+	if self == SprintRemote then
 		sprintHeld = a == true
 	elseif self == ShootRemote and type(a) == "table" and a.Shoot == false
 		and cfg.green and shot ~= nil and not shot.released and not releasing then
@@ -330,7 +338,7 @@ conn(RunService.Stepped:Connect(function()
 	S.guardRecover = gRecover
 	if S.guardSprinting and (not gTarget or moveInput()) then
 		S.guardSprinting = false
-		if not sprintHeld and not cfg.alwaysSprint then IS.Pace:FireServer(false) end
+		if not sprintHeld and not cfg.alwaysSprint then SprintRemote:FireServer(false) end
 	end
 	if gTarget and not moveInput() then
 		local off = (gTarget - Proxy.Position) * Vector3.new(1, 0, 1)
@@ -355,10 +363,10 @@ conn(RunService.Stepped:Connect(function()
 		if os.clock() - (S.guardSprintT or 0) > 0.3 then
 			if wantSprint and not S.guardSprinting then
 				S.guardSprintT, S.guardSprinting = os.clock(), true
-				IS.Pace:FireServer(true)
+				SprintRemote:FireServer(true)
 			elseif not wantSprint and dist < 2 and S.guardSprinting then
 				S.guardSprintT, S.guardSprinting = os.clock(), false
-				if not sprintHeld and not cfg.alwaysSprint then IS.Pace:FireServer(false) end
+				if not sprintHeld and not cfg.alwaysSprint then SprintRemote:FireServer(false) end
 			end
 		end
 		if dist > 8 and os.clock() - (S.guardLogT or 0) > 1 then
@@ -516,7 +524,7 @@ local function doMove(move)
 	if not char then return false end
 	local input = inputFor(move, char:GetAttribute("Hand") or "R")
 	if not input then return false end
-	IS.Handle:FireServer(input, sprintHeld, moveInput() or Vector3.zero)
+	DribbleRemote:FireServer(input, sprintHeld, moveInput() or Vector3.zero)
 	return true
 end
 
@@ -640,7 +648,7 @@ task.spawn(function()
 							blockedShots[c] = key
 							task.delay(cfg.blockDelay / 1000, function()
 								ShootRemote:FireServer({ Shoot = true, Input = "E", UseSpace = true })
-								IS.Leap:FireServer()
+								JumpRemote:FireServer()
 								task.delay(0.2, function() ShootRemote:FireServer({ Shoot = false }) end)
 							end)
 							dbg(string.format("BLOCK %s %.1f studs (%s, meter=%s, inAir=%s)", c.Name, d, ca, tostring(shotAt ~= nil), tostring(A(c, "InAir"))))
@@ -665,7 +673,7 @@ local holdingG = false
 local function setHoldG(on)
 	if holdingG == on then return end
 	holdingG = on
-	IS.Stance:FireServer({ HoldingG = on })
+	GuardRemote:FireServer({ HoldingG = on })
 end
 
 local guardPrev = setmetatable({}, { __mode = "k" })
@@ -751,7 +759,7 @@ task.spawn(function()
 		local me = myChar()
 		if cfg.alwaysSprint and me and not me:GetAttribute("Sprinting") and moveInput() and os.clock() - lastSprintT > 0.5 then
 			lastSprintT = os.clock()
-			IS.Pace:FireServer(true)
+			SprintRemote:FireServer(true)
 		end
 		task.wait(0.1)
 	end
@@ -930,7 +938,7 @@ function S.Unload()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	cfg.fullbright, cfg.noPost = false, false
 	pcall(setHoldG, false)
-	if S.guardSprinting then pcall(function() IS.Pace:FireServer(false) end) end
+	if S.guardSprinting then pcall(function() SprintRemote:FireServer(false) end) end
 	pcall(applyLighting)
 	Camera.FieldOfView = defaultFov
 	pcall(function() Library:Unload() end)
