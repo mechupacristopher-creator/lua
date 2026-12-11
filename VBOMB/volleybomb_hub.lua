@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 local URL = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/VBOMB/volleybomb_hub.lua"
 
 local G = getgenv()
@@ -28,7 +28,7 @@ local NetFolder = RS.Packages.Net
 local function remote(name) return NetFolder:FindFirstChild(name) end
 
 local cfg = {
-	autoHit = false, hitMode = "Spike", aim = true, serve = true, autoDive = false, autoAbility = false,
+	autoHit = false, hitMode = "Spike", aim = true, serve = true, autoDive = false, autoAbility = false, dodgeShock = false,
 	autoFarm = false, marker = false,
 	speed = false, speedMult = 1.3, jump = false, jumpMult = 1.3,
 	buyAbilities = false, abilityList = {}, buyPacks = false, packList = {}, keepCoins = 0,
@@ -164,7 +164,8 @@ local function tryAutoHit(now)
 	local airborne = hum.FloorMaterial == Enum.Material.Air
 	if cfg.hitMode == "Spike" then
 		if not airborne then
-			if jumpWindow(st, now, root, head, hum) then
+			local shock = S.shockEta
+			if (not shock or shock < 0.5 or shock > 2.5) and jumpWindow(st, now, root, head, hum) then
 				hum:ChangeState(Enum.HumanoidStateType.Jumping)
 				return
 			end
@@ -182,9 +183,57 @@ local function tryAutoHit(now)
 	hit(kind, root)
 end
 
+local landCache = setmetatable({}, { __mode = "k" })
 local function landing(st, now)
 	if st.Magnet or st.Tornado then return Ball.At(st, now) end
-	return Ball.At(st, math.max(now, st.EndTime or now))
+	local land = landCache[st]
+	if not land then
+		local s = st
+		for _ = 1, 3 do
+			if not s.Reflect then break end
+			local ok, nxt = pcall(Ball.Bounce, s)
+			if not ok or not nxt then break end
+			s = nxt
+		end
+		land = Ball.At(s, s.EndTime or now)
+		landCache[st] = land
+	end
+	return land
+end
+
+local shocks = {}
+conn(workspace.ChildAdded:Connect(function(c)
+	if c.Name == "Shockwave" and c:IsA("BasePart") then shocks[c] = { r = c.Size.X / 2, t = os.clock(), rate = 14.5 } end
+end))
+local function shockDanger(root, hum)
+	local feet = root.Position.Y - root.Size.Y / 2 - hum.HipHeight
+	local soonest
+	for part, info in pairs(shocks) do
+		if not part.Parent then
+			shocks[part] = nil
+		else
+			local r = part.Size.X / 2
+			local dt = os.clock() - info.t
+			if dt > 0.05 and r > info.r then info.rate = (r - info.r) / dt end
+			info.r, info.t = r, os.clock()
+			local d = (flat(part.Position) - flat(root.Position)).Magnitude
+			if r < 29.5 and d < 31 and d > r * 0.65 - 1 and math.abs(part.Position.Y - feet) < 6 then
+				local eta = math.max(d - r, 0) / math.max(info.rate, 1)
+				if not soonest or eta < soonest then soonest = eta end
+			end
+		end
+	end
+	return soonest
+end
+
+local function dodgeShock()
+	local _, root, hum = myChar()
+	if not root or not hum or hum.Health <= 0 then return end
+	local eta = shockDanger(root, hum)
+	S.shockEta = eta
+	if eta and eta < 0.2 + LP:GetNetworkPing() and hum.FloorMaterial ~= Enum.Material.Air then
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
 end
 
 local marker
@@ -225,7 +274,11 @@ local function autoFarm(now)
 	end
 	local st, zs = ballInfo()
 	local mine = zs and Ball.ZoneAt(zs, root.Position, 2)
-	if not mine then
+	if mine then
+		S.zone = mine
+	elseif zs and S.zone and table.find(zs, S.zone) and (flat(S.zone.Position) - flat(root.Position)).Magnitude < 60 then
+		mine = S.zone
+	else
 		S.status = "In round"
 		return
 	end
@@ -258,6 +311,7 @@ local function autoDive(now)
 	if not st or st.Server or st.Magnet or st.Tornado then return end
 	local _, root, hum = myChar()
 	if not root or not hum or hum.FloorMaterial == Enum.Material.Air or BC:Busy() then return end
+	if S.shockEta and S.shockEta < 2.5 then return end
 	local mine = Ball.ZoneAt(zs, root.Position)
 	local land = landing(st, now)
 	if not mine or not Ball.ZoneAt({ mine }, land) then return end
@@ -374,6 +428,7 @@ conn(RunService.Heartbeat:Connect(function()
 	elseif marker then
 		marker.Parent = nil
 	end
+	if cfg.dodgeShock then pcall(dodgeShock) end
 	if (cfg.buyAbilities or cfg.buyPacks) and os.clock() - S.lastBuy > 2 then
 		S.lastBuy = os.clock()
 		pcall(autoBuy)
@@ -415,6 +470,8 @@ toggle(fs, "Auto Farm", "autoFarm")
 local statusLbl = fs:Label({ name = "Status: Idle" })
 fs:Label({ name = "Turns AFK off, leaves practice, then in every round walks to where the bomb will land in your square and hits it back. Wins and eliminations give coins." })
 toggle(fs, "Landing Marker", "marker")
+toggle(fs, "Dodge Shockwaves", "dodgeShock")
+fs:Label({ name = "Jumps over other players' Shockwave rings right as the edge reaches you, and holds off dives and spike jumps that would land you in it." })
 
 local plTab = win:Tab({ name = "Player", icon = "lucide:user" })
 local mv = plTab:Section({ name = "Movement", side = "left" })
