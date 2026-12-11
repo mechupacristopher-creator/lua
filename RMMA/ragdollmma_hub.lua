@@ -1,4 +1,4 @@
-local VERSION = "1.1.0"
+local VERSION = "1.2.0"
 local URL = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/RMMA/ragdollmma_hub.lua"
 
 local G = getgenv()
@@ -52,7 +52,7 @@ local cfg = {
 	power = false,
 	autoDefense = false, defMode = "Smart", blockRange = 10, blockLow = true,
 	autoCounter = false,
-	autoFight = false, fightRange = 4.5, minStamina = 30, approach = true, autoLock = true, backOff = true,
+	autoFight = false, fightRange = 4.5, minStamina = 18, approach = true, autoLock = true, backOff = true,
 	autoGrab = false, autoGrapple = false, autoPin = false, autoGround = false,
 	aiGod = false,
 	autoGetUp = false,
@@ -157,27 +157,25 @@ local ST = {
 	teep = { cost = "RearTeep", key = K.F, dur = 0.2 },
 	sig = { cost = "Jab", key = K.R, sig = true },
 }
-local PLANS = {
-	open = {
-		{ "jab", "cross", "lhook" }, { "jab", "cross", "hkick" }, { "jab", "rup", "lhook" },
-		{ "cross", "lhook", "rover" }, { "jab", "bcross", "lhook" }, { "lhook", "rup", "lhook" },
-		{ "jab", "legkick" }, { "jab", "cross", "blhook", "lhkick" },
-	},
-	high = {
-		{ "bjab", "bcross", "blhook" }, { "legkick" }, { "jab", "legkick" }, { "bcross", "brhook" },
-		{ "teep", "legkick" }, { "bkick" }, { "lelbow" }, { "jab", "bcross", "llegkick" },
-	},
-	low = {
-		{ "lhook", "rhook" }, { "rover" }, { "lup", "rhook" }, { "hkick" }, { "jab", "lover" },
-		{ "lhook", "relbow" }, { "lhkick" },
-	},
-	hurt = {
-		{ "rover", "lhook", "rup" }, { "relbow", "lhook" }, { "hkick" }, { "cross", "lhook", "rover" },
-		{ "lup", "rhook", "lelbow" },
-	},
-	far = { { "teep" }, { "legkick" }, { "jab", "cross" }, { "lhkick" }, { "jab", "llegkick" } },
-	counter = { { "rover", "lhook" }, { "cross", "lhook" }, { "rup", "lhook" }, { "relbow" }, { "bcross", "lhook" } },
+local POOLS = {
+	head = { setup = { "jab", "cross" }, power = { "lhook", "rhook", "rover", "lover", "rup", "lup", "lhkick" }, heavy = { "relbow", "lelbow", "hkick", "lhkick", "hkick" } },
+	body = { setup = { "bjab", "bcross" }, power = { "blhook", "brhook" }, heavy = { "bkick", "teep" } },
+	legs = { setup = { "jab", "cross" }, power = { "legkick", "llegkick" }, heavy = { "legkick", "llegkick" } },
 }
+local function zoneOf(step)
+	if step.mod == CT then return "legs" end
+	if step.mod == SH or (step.dur and step.key == K.F) then return "body" end
+	return "head"
+end
+local brain = {}
+local function resetBrain(foe)
+	brain = {
+		foe = foe,
+		zone = { head = { n = 0, ok = 0 }, body = { n = 0, ok = 0 }, legs = { n = 0, ok = 0 } },
+		guardHigh = 0, guardLow = 0, recent = {}, zoneHist = {}, def = {}, pendingDef = nil, pendingHit = {}, foeStrikes = {}, headBlocked = 0,
+	}
+end
+resetBrain(nil)
 
 local held = {}
 local function hold(key, on)
@@ -271,36 +269,62 @@ conn(R.move.OnClientEvent:Connect(function(model, name, _, aimPart)
 	S.stats.threats += 1
 	local path = def and def.Path
 	local gas = gasOf(me)
-	local kick = path == "Round" or path == "Front" or (def and def.Leg ~= nil and path ~= "Knee")
-	local heavy = kick or life >= 0.42 or path == "Overhand" or (def and def.ElbowStrike) or (def and (def.Damage or 0) >= 0.85)
-	local canSlip = cfg.defMode ~= "Block Only" and def and not def.Grab and not busy()
-		and gas > (heavy and 8 or 22) and now - lastSlip > 0.6 and stateOf(me) == "Active"
-	local kind
-	if canSlip then
-		if kick or path == "Uppercut" then kind = "Back"
-		elseif body or legs then kind = nil
-		elseif path == "Swing" then kind = "Duck"
-		elseif path == "Straight" or path == "Overhand" then kind = math.random() < 0.5 and "Left" or "Right" end
-		if kind and not heavy and path ~= "Straight" then kind = nil end
-	end
-	if kind and slip(kind) then
-		S.stats.slips += 1
-		threat.overAt = now + 0.25
-		S.lastRead = name .. " slip " .. kind
-		return
-	elseif cfg.defMode == "Slip Only" and not (def and def.Grab) then
-		return
-	end
+	table.insert(brain.foeStrikes, now)
 	if def and def.Grab then
 		threat.untilT = math.max(threat.untilT, now + life + 0.1)
 		threat.low = false
 		S.lastRead = name .. " grab: block"
 		return
 	end
-	S.lastRead = name .. (legs and " block legs" or body and " block body" or " block head")
-	threat.untilT = math.max(threat.untilT, now + life + 0.15)
-	threat.low = cfg.blockLow and (body or legs)
-	S.stats.blocks += 1
+	local kick = path == "Round" or path == "Front" or (def and def.Leg ~= nil and path ~= "Knee")
+	local zone = legs and "legs" or body and "body" or "head"
+	local slipKind = (kick or path == "Uppercut") and "Back" or path == "Swing" and "Duck"
+		or (path == "Straight" or path == "Overhand") and (math.random() < 0.5 and "Left" or "Right") or nil
+	if zone ~= "head" and not kick then slipKind = nil end
+	local canSlip = slipKind and cfg.defMode ~= "Block Only" and not busy() and gas > 15 and now - lastSlip > 0.6 and stateOf(me) == "Active"
+	local key = name .. "|" .. zone
+	local mem = brain.def[key]
+	if not mem then
+		mem = {
+			high = { n = 2, ok = zone == "head" and 1.7 or 0.6 },
+			low = { n = 2, ok = zone == "head" and 0.3 or 1.7 },
+			slip = { n = 2, ok = kick and 1.1 or 0.9 },
+		}
+		brain.def[key] = mem
+	end
+	local opts = {}
+	if cfg.defMode ~= "Slip Only" then
+		table.insert(opts, "high")
+		if cfg.blockLow then table.insert(opts, "low") end
+	end
+	if canSlip then table.insert(opts, "slip") end
+	if #opts == 0 then return end
+	local best, bestScore
+	for _, o in ipairs(opts) do
+		local m = mem[o]
+		local score = (m.ok + 0.5) / (m.n + 1)
+		if o == "slip" and gas < 45 then score -= 0.12 end
+		score += (math.random() - 0.5) * 0.08
+		if not bestScore or score > bestScore then best, bestScore = o, score end
+	end
+	if brain.pendingDef and not brain.pendingDef.done then
+		local pd = brain.pendingDef
+		pd.done = true
+		pd.mem.n += 1
+		pd.mem.ok += 1
+	end
+	if best == "slip" and slip(slipKind) then
+		S.stats.slips += 1
+		threat.overAt = now + 0.25
+		S.lastRead = name .. " " .. zone .. ": slip " .. slipKind
+	else
+		if best == "slip" then best = zone == "head" and "high" or "low" end
+		threat.untilT = math.max(threat.untilT, now + life + 0.15)
+		threat.low = best == "low"
+		S.lastRead = name .. " " .. zone .. ": block " .. best
+		S.stats.blocks += 1
+	end
+	brain.pendingDef = { mem = mem[best] or mem.high, untilT = now + life + 0.35, hp0 = nil, done = false }
 end))
 
 local function canAttack(me)
@@ -354,20 +378,94 @@ local function afford(list, budget, me, dist)
 	end
 	return out
 end
-local function situation(foe, dist)
-	local st = stateOf(foe)
-	if foe:GetAttribute("GuardBroken") == true or foe:GetAttribute("Rocked") == true or st == "Stunned" then return "hurt" end
-	if foe:GetAttribute("Blocking") == true then return foe:GetAttribute("BlockLow") == true and "low" or "high" end
-	if dist > 3.8 then return "far" end
-	return "open"
+local LIMBS = { "Head", "Body", "LeftLeg", "RightLeg" }
+local function hpSum(m)
+	local t = 0
+	for _, k in ipairs(LIMBS) do t += m:GetAttribute(k) or 0 end
+	return t
 end
-local function pick(kind, budget, me, dist)
-	local plans = PLANS[kind]
-	for _ = 1, 4 do
-		local q = afford(plans[math.random(#plans)], budget, me, dist)
-		if #q > 0 then return q end
+local function zoneHp(m, z)
+	if z == "head" then return m:GetAttribute("Head") or 100 end
+	if z == "body" then return m:GetAttribute("Body") or 100 end
+	return math.min(m:GetAttribute("LeftLeg") or 100, m:GetAttribute("RightLeg") or 100)
+end
+local function hurt(foe)
+	local st = stateOf(foe)
+	return foe:GetAttribute("GuardBroken") == true or foe:GetAttribute("Rocked") == true or st == "Stunned"
+end
+local function chooseZone(foe, dist)
+	local blocking, low = foe:GetAttribute("Blocking") == true, foe:GetAttribute("BlockLow") == true
+	local best, bestScore
+	for _, z in ipairs({ "head", "body", "legs" }) do
+		local st = brain.zone[z]
+		local score = (st.ok + 1) / (st.n + 2)
+		score *= score * 2
+		score *= 1 + (100 - zoneHp(foe, z)) / 130
+		if z == "head" then
+			score *= 1 - 0.75 * brain.guardHigh
+			if blocking and not low then score *= 0.08 end
+			if blocking and low then score *= 1.6 end
+			if brain.headBlocked >= 2 then score *= 0.15 elseif brain.headBlocked == 1 then score *= 0.5 end
+		else
+			score *= 1 - 0.75 * brain.guardLow
+			if blocking and low then score *= 0.1 end
+			if blocking and not low then score *= z == "legs" and 1.8 or 1.4 end
+			if z == "legs" and dist < 2.6 then score *= 0.5 end
+		end
+		if hurt(foe) and z == "head" then score *= 1.8 end
+		if z == "legs" then score *= 1.25 end
+		for _, h in ipairs(brain.zoneHist) do if h == z then score *= 0.55 end end
+		score *= 0.8 + math.random() * 0.4
+		if not bestScore or score > bestScore then best, bestScore = z, score end
 	end
-	return afford({ "jab" }, budget, me, dist)
+	table.insert(brain.zoneHist, 1, best)
+	brain.zoneHist[4] = nil
+	return best
+end
+local function pickFrom(pool, dist)
+	local ok = {}
+	for _, id in ipairs(pool) do
+		local step = ST[id]
+		local kick = step.key == K.F or step.key == K.V
+		if not ((step.far and dist < 3.1) or (kick and dist > 4.1)) then
+			local fresh = true
+			for _, r in ipairs(brain.recent) do if r == id then fresh = false end end
+			table.insert(ok, { id = id, w = (fresh and 3 or 1) * (kick and 2 or 1) })
+		end
+	end
+	if #ok == 0 then return nil end
+	local total = 0
+	for _, o in ipairs(ok) do total += o.w end
+	local r = math.random() * total
+	for _, o in ipairs(ok) do
+		r -= o.w
+		if r <= 0 then return o.id end
+	end
+	return ok[#ok].id
+end
+local function buildCombo(foe, dist, budget, me, aggressive, counter)
+	local zone = chooseZone(foe, dist)
+	local P = POOLS[zone]
+	local slots
+	local roll = math.random()
+	if counter then
+		slots = { { P.power }, { P.heavy } }
+	elseif zone == "legs" and roll < 0.6 then
+		slots = { { POOLS.head.setup }, { P.power } }
+	elseif zone == "head" and brain.guardLow > 0.4 and roll < 0.4 then
+		slots = { { POOLS.body.power }, { P.power } }
+	elseif aggressive then
+		slots = roll < 0.5 and { { P.setup }, { P.power }, { P.heavy } } or { { P.power }, { P.power }, { P.heavy } }
+	else
+		slots = roll < 0.4 and { { P.setup }, { P.power } } or roll < 0.7 and { { P.power }, { P.heavy } } or roll < 0.85 and { { P.setup }, { P.heavy } } or { { P.heavy } }
+	end
+	local ids = {}
+	for _, slot in ipairs(slots) do
+		local id = pickFrom(slot[1], dist)
+		if id then table.insert(ids, id) end
+	end
+	S.lastPlan = zone .. (counter and " counter" or aggressive and " press" or "")
+	return afford(ids, budget, me, dist)
 end
 local resting = false
 
@@ -389,6 +487,20 @@ local function pressMove(step)
 		end
 	end)
 	S.stats.strikes += 1
+	local id
+	for k, v in pairs(ST) do if v == step then id = k end end
+	if id then
+		table.insert(brain.recent, 1, id)
+		brain.recent[4] = nil
+	end
+	local foe = brain.foe
+	if foe and not step.sig then
+		local d = CC.Moves[step.cost]
+		table.insert(brain.pendingHit, {
+			zone = zoneOf(step), foe = foe, hp0 = hpSum(foe),
+			at = os.clock() + (d and (d.Windup or 0.2) + (d.Active or 0.2) or 0.4) + 0.3,
+		})
+	end
 	S.lastStrike = step.cost .. (step.mod == SH and " body" or step.mod == CT and " legs" or "") .. (step.double and " elbow" or "") .. (step.dur and " held" or "")
 	local name = step.cost
 	if step.dur and step.key == K.F then name = "RearTeep" end
@@ -472,9 +584,9 @@ local function groundTick(me, top)
 			knuckleLeft = not knuckleLeft
 			R.grapple:FireServer("ground", "knuckle", knuckleLeft and "Left" or "Right")
 		end
-		gsend("keyS", pass > 0.02 and gas > 5)
-		gsend("keyShift", pass <= 0.02 and gas > 8)
-		S.groundMode = pass > 0.02 and "fight pass" or "escape"
+		gsend("keyS", gas > 2)
+		gsend("keyShift", false)
+		S.groundMode = "push off"
 		if gas > 8 then S.stats.groundMoves += 1 end
 		if stateOf(me) == "OpenGuard" and gas > 8 and now - lastUpkick > 0.8 then
 			lastUpkick = now
@@ -623,7 +735,7 @@ conn(RunService.Heartbeat:Connect(function()
 	local foeTired = gasOf(target) < 25 or stateOf(target) == "Stunned"
 	local reserve = foeTired and math.max(8, cfg.minStamina * 0.5) or cfg.minStamina
 	if gas < reserve then resting = true
-	elseif gas >= math.min(reserve + 15, 95) or foeTired then resting = false end
+	elseif gas >= math.min(reserve + 12, 95) or foeTired then resting = false end
 	S.resting = resting
 
 	local free = not defending and canAttack(me)
@@ -646,23 +758,71 @@ conn(RunService.Heartbeat:Connect(function()
 	end
 
 
+	if brain.foe ~= target then resetBrain(target) end
+	local dt = 1 / 60
+	local fb, fl = target:GetAttribute("Blocking") == true, target:GetAttribute("BlockLow") == true
+	brain.guardHigh += (((fb and not fl) and 1 or 0) - brain.guardHigh) * dt * 0.25
+	brain.guardLow += (((fb and fl) and 1 or 0) - brain.guardLow) * dt * 0.25
+	brain.guardHigh = math.clamp(brain.guardHigh, 0, 1)
+	brain.guardLow = math.clamp(brain.guardLow, 0, 1)
+	for i = #brain.pendingHit, 1, -1 do
+		local h = brain.pendingHit[i]
+		if fb and not fl then h.sawHigh = true end
+		if fb and fl then h.sawLow = true end
+		if now >= h.at then
+			table.remove(brain.pendingHit, i)
+			local guarded = (h.zone == "head" and h.sawHigh) or (h.zone ~= "head" and h.sawLow)
+			local landed = h.foe.Parent and hpSum(h.foe) < h.hp0 - 0.2 and not guarded
+			local z = brain.zone[h.zone]
+			z.n = z.n * 0.85 + 1
+			z.ok = z.ok * 0.85 + (landed and 1 or 0)
+			if not landed and h.sawHigh then brain.guardHigh = math.min(1, brain.guardHigh + 0.3) end
+			if not landed and h.sawLow then brain.guardLow = math.min(1, brain.guardLow + 0.3) end
+			if h.zone == "head" then
+				brain.headBlocked = landed and 0 or brain.headBlocked + (h.sawHigh and 1 or 0)
+			elseif landed and brain.headBlocked > 0 then
+				brain.headBlocked -= 1
+			end
+		end
+	end
+	local pd = brain.pendingDef
+	if pd and not pd.done then
+		pd.hp0 = pd.hp0 or hpSum(me)
+		if hpSum(me) < pd.hp0 - 0.2 then
+			pd.done = true
+			pd.mem.n += 1
+			S.stats.defFails = (S.stats.defFails or 0) + 1
+		elseif now >= pd.untilT then
+			pd.done = true
+			pd.mem.n += 1
+			pd.mem.ok += 1
+			S.stats.defOk = (S.stats.defOk or 0) + 1
+		end
+	end
+	for i = #brain.foeStrikes, 1, -1 do if now - brain.foeStrikes[i] > 6 then table.remove(brain.foeStrikes, i) end end
+	local foeGas = gasOf(target)
+	local aggressive = foeGas < 30 or hurt(target)
+	local foeBusy = #brain.foeStrikes >= 5 and foeGas > 45
+
 	if #queue == 0 then
 		local counterReady = cfg.autoCounter and threat.from == target and now >= threat.overAt and now - threat.overAt < 0.7 and now - lastCounter > 1
 		if counterReady then
 			lastCounter = now
 			threat.from = nil
-			queue = pick("counter", gas - math.max(6, reserve * 0.6), me, dist)
+			queue = buildCombo(target, dist, gas - math.max(6, reserve * 0.6), me, aggressive, true)
 			nextAt = now
 			if #queue > 0 then S.stats.counters += 1 end
 		elseif cfg.autoFight and not resting and now >= nextAt then
-			local kind = situation(target, dist)
-			if kind == "hurt" and (me:GetAttribute("Signature") or 0) >= 1 and now - lastSig > 3 then
+			local sigReady = (me:GetAttribute("Signature") or 0) >= 1 and now - lastSig > 3
+			if sigReady and (aggressive or math.random() < 0.3) then
 				lastSig = now
 				queue = { ST.sig }
+				S.lastPlan = "signature"
+			elseif foeBusy and math.random() < 0.6 then
+				nextAt = now + 0.3
 			else
-				queue = pick(kind, gas - reserve, me, dist)
+				queue = buildCombo(target, dist, gas - reserve, me, aggressive, false)
 			end
-			S.lastPlan = kind
 		end
 	end
 
@@ -672,7 +832,7 @@ conn(RunService.Heartbeat:Connect(function()
 		queue = {}
 		return
 	end
-	if #queue > 2 and situation(target, dist) ~= "hurt" then
+	if #queue > 2 and not aggressive then
 		for i = #queue, 3, -1 do table.remove(queue, i) end
 	end
 	if #queue > 0 and now >= nextAt then
@@ -763,8 +923,8 @@ fsec:Toggle({ name = "Auto Lock On", default = cfg.autoLock, Callback = function
 fsec:Slider({ name = "Attack Range (studs)", min = 2, max = 7, default = cfg.fightRange, decimals = 1, Callback = function(v) cfg.fightRange = v save() end })
 fsec:Slider({ name = "Stamina Reserve", min = 0, max = 90, default = cfg.minStamina, decimals = 0, Callback = function(v) cfg.minStamina = v save() end })
 fsec:Toggle({ name = "Back Off To Recover Stamina", default = cfg.backOff, Callback = function(v) cfg.backOff = v save() end })
-fsec:Label({ name = "Picks strikes from what the foe does: high guard gets body shots, leg kicks, teeps and elbows; low guard gets hooks, overhands, uppercuts and head kicks; a hurt foe gets the heavy shots and your signature; at range it kicks and teeps." })
-fsec:Label({ name = "Combos are cut to what your stamina can pay for. Below the reserve it stops attacking and rests just outside your reach until 15 above it. When the foe is tired or stunned it keeps only half the reserve." })
+fsec:Label({ name = "Learns the foe during the fight: aims at the zones that land and his weakest body part, goes low when he guards high and high when he guards low, mixes jabs into power shots into kicks, uses your signature, presses when he is tired and counters when he is busy." })
+fsec:Label({ name = "Combos are cut to what your stamina can pay for. Below the reserve it rests just outside his reach and comes back 12 stamina later. When the foe is tired or stunned it keeps only half the reserve." })
 
 local gsec = tab:Section({ name = "Grappling", side = "left" })
 gsec:Toggle({ name = "Auto Grapple (clinch, shots, when grabbed)", default = cfg.autoGrapple, Callback = function(v) cfg.autoGrapple = v save() end })
@@ -776,7 +936,7 @@ gsec:Label({ name = "Holding: drives, lifts in the gold, slams. Grabbed: sprawls
 local def = tab:Section({ name = "Defense", side = "right" })
 def:Toggle({ name = "Auto Defense", default = cfg.autoDefense, Callback = function(v) cfg.autoDefense = v save() end })
 def:Dropdown({ name = "Defense Mode", items = { "Smart", "Block Only", "Slip Only" }, default = cfg.defMode, Callback = function(v) cfg.defMode = v save() end })
-def:Label({ name = "Smart: slips back from kicks and uppercuts, ducks hooks, slips straights and overhands to the side, then counters for slip-counter damage. Blocks body and leg shots low, and blocks everything when stamina is low or mid-strike." })
+def:Label({ name = "Smart: learns which answer works for each of his moves (block high, block low or slip) and switches when one keeps getting hit. Body and leg shots start on the low block." })
 def:Slider({ name = "Defense Range (studs)", min = 4, max = 16, default = cfg.blockRange, decimals = 0, Callback = function(v) cfg.blockRange = v save() end })
 def:Toggle({ name = "Low Block Body And Leg Shots", default = cfg.blockLow, Callback = function(v) cfg.blockLow = v save() end })
 def:Toggle({ name = "Auto Counter", default = cfg.autoCounter, Callback = function(v) cfg.autoCounter = v save() end })
