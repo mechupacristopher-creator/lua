@@ -26,8 +26,16 @@ Toggle the panel with **RightControl**.
 - Flick Volley Assist: after a flick, moves you under the falling ball (up to Flick Reach studs, only while you and the ball are in the air) so the volley is in range
 - Extended Ball Reach: steps you up to 2 studs onto loose balls
 
+**Defense**
+- Auto Goalkeeper: stands between the ball and your goal, runs to shots and dives for the ones it can't reach
+- No Dive Recovery: move again as soon as the dive ends
+- Intercept Passes: runs, or jumps for lobs, to opponent passes within range (5 studs by default)
+- Close Range Rush: runs at a ball carrier within range (5 studs by default) and slide tackles, or dives as the keeper
+- No Ragdoll: stay on your feet when knocked over; the server still blocks kicks and tackles until the knockdown ends
+
 ## Notes
 
 - Everything starts **off**. Settings are saved.
 - Running the script again replaces the previous copy.
 - Ball pickup, slide length and tackle hitboxes are checked by the server, so reach works by moving you, not by growing hitboxes. Extended Ball Reach can cause small pullbacks.
+- The wait between dives is set by the server and can't be removed.

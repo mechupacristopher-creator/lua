@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 local CFG_FILE = "illegalsoccer_hub_cfg.json"
 local LOG_FILE = "illegalsoccer_shotlog.txt"
 
@@ -40,13 +40,16 @@ local cfg = {
 	reach = false, reachDist = 4.5,
 	tackleAssist = false, tackleRange = 20,
 	flickAssist = false, flickReach = 10,
+	autoGK = false, noRecovery = false, noRagdoll = false,
+	intercept = false, interceptRange = 5,
+	rush = false, rushRange = 5,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do if cfg[k] ~= nil then cfg[k] = v end end end)
 cfg.speed, cfg.gkSpeed = math.clamp(cfg.speed, 1, 3), math.clamp(cfg.gkSpeed, 1, 3)
 cfg.reachDist = math.clamp(cfg.reachDist, 3, 5)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
-local S = { conns = {}, restore = {}, cfg = cfg, aimed = 0, dribbles = 0, reaches = 0, tackles = 0, lastShot = "-", curveSign = 1 }
+local S = { conns = {}, restore = {}, cfg = cfg, aimed = 0, dribbles = 0, reaches = 0, tackles = 0, dives = 0, intercepts = 0, rushes = 0, lastShot = "-", curveSign = 1 }
 G.EzeIS = S
 local function alive() return G.EzeIS == S end
 local function conn(c) table.insert(S.conns, c) return c end
@@ -133,9 +136,7 @@ local function pickGoal(origin)
 	return best
 end
 
-local function aimTarget(origin)
-	local g = pickGoal(origin)
-	if not g then return end
+local function goalFrame(g, origin)
 	local cf, sz = g.CFrame, g.Size
 	local wAxis, wHalf, dAxis, dHalf
 	if sz.X >= sz.Z then
@@ -145,7 +146,15 @@ local function aimTarget(origin)
 	end
 	local toO = origin - cf.Position
 	local n = toO:Dot(dAxis) >= 0 and dAxis or -dAxis
-	local mouth = cf.Position + n * dHalf
+	return cf.Position + n * dHalf, n, wAxis, wHalf, dHalf
+end
+
+local function aimTarget(origin)
+	local g = pickGoal(origin)
+	if not g then return end
+	local cf, sz = g.CFrame, g.Size
+	local mouth, n, wAxis, wHalf, dHalf = goalFrame(g, origin)
+	local toO = origin - cf.Position
 	local inset = math.clamp(cfg.inset, 0.5, wHalf - 1)
 	local y = cfg.height == "Top" and (cf.Position.Y + sz.Y / 2 - inset) or (cf.Position.Y - sz.Y / 2 + 1.5)
 	local lateral = toO:Dot(wAxis)
@@ -565,9 +574,11 @@ patch(AM, "GetBaseWalkSpeed", function(orig)
 end)
 
 local FAKE_DRIBBLE = { KeyCode = Enum.KeyCode.Unknown, UserInputType = Enum.UserInputType.Keyboard, UserInputState = Enum.UserInputState.Change, Position = Vector3.zero }
+local FAKE_TACKLE = table.clone(FAKE_DRIBBLE)
 patch(Controls, "IsInput", function(orig)
 	return function(name, input, ...)
 		if input == FAKE_DRIBBLE then return name == "Dribble" end
+		if input == FAKE_TACKLE then return name == "Tackle" end
 		return orig(name, input, ...)
 	end
 end)
@@ -639,7 +650,7 @@ patch(CharCtl, "GetMoveCommand", function(orig)
 end)
 patch(SlideInput, "HandleInputBegan", function(orig)
 	return function(input, gp, ...)
-		if alive() and cfg.tackleAssist and not gp then
+		if alive() and (cfg.tackleAssist or input == FAKE_TACKLE) and not gp then
 			local ok, isTackle = pcall(Controls.IsInput, "Tackle", input)
 			if ok and isTackle then
 				local okD, dir = pcall(tackleAimDir)
@@ -699,6 +710,215 @@ RunService:BindToRenderStep(FLICK_BIND, Enum.RenderPriority.Input.Value + 1, fun
 end)
 table.insert(S.restore, function() pcall(RunService.UnbindFromRenderStep, RunService, FLICK_BIND) end)
 
+local MovementC = require(Cli.Gameplay.Player.Movement)
+local DiveShared = require(Mods.Actions.GoalkeeperDive)
+local DiveVisual = require(Cli.Gameplay.Actions.GoalkeeperDivePresentation)
+local Ragdoll = require(Mods.Characters.Ragdoll)
+
+local function isMe(actor)
+	return actor ~= nil and (actor == LP or actor == LP.Character)
+end
+local function hideRagdoll(key, value)
+	patch(Ragdoll, key, function(orig)
+		return function(actor, ...)
+			if alive() and cfg.noRagdoll and isMe(actor) then return value end
+			return orig(actor, ...)
+		end
+	end)
+end
+hideRagdoll("GetState", nil)
+hideRagdoll("GetRagdolledUntil", nil)
+hideRagdoll("IsEnabled", false)
+hideRagdoll("IsActorRagdolled", false)
+
+patch(MovementC, "SetMultiplier", function(orig)
+	return function(key, ...)
+		if alive() and cfg.noRecovery and key == "GoalkeeperDive" then return end
+		return orig(key, ...)
+	end
+end)
+
+S.diveId = 0
+GKRole.OnDivePerformed(function()
+	if not alive() then return end
+	S.diveId += 1
+	S.dives += 1
+	local id = S.diveId
+	task.delay(DiveShared.Constants.DurationSeconds + 0.02, function()
+		if not alive() or not cfg.noRecovery or S.diveId ~= id then return end
+		pcall(DiveVisual.Stop, LP.Character)
+		pcall(MovementC.UnlockMovement, "GoalkeeperDive")
+		pcall(MovementC.SetJumpStateBlocked, "GoalkeeperDive", false)
+	end)
+end)
+
+local lastDive, lastTackle, lastJump = 0, 0, 0
+local function diveAt(dir)
+	if not dir or os.clock() - lastDive < 0.1 then return end
+	lastDive = os.clock()
+	S.forceMove = dir
+	local ok, dived = pcall(GKRole.Dive)
+	S.forceMove = nil
+	return ok and dived
+end
+local function slideAtCarrier()
+	if os.clock() - lastTackle < 0.5 then return end
+	lastTackle = os.clock()
+	pcall(SlideInput.HandleInputBegan, FAKE_TACKLE, false)
+end
+local function jump()
+	if os.clock() - lastJump < 0.6 then return end
+	lastJump = os.clock()
+	pcall(MovementC.Jump)
+	task.delay(0.1, function() pcall(MovementC.ReleaseJump) end)
+end
+
+local path, pathAt, pathState = {}, 0, nil
+local function ballPath()
+	if os.clock() - pathAt < 0.05 then return path, pathState end
+	path, pathAt, pathState = {}, os.clock(), nil
+	local st, bw = Renderer.GetAuthoritativeMovementState()
+	if type(st) ~= "table" or st.Mode == "Resting" then return path end
+	pathState = st
+	local now = workspace:GetServerTimeNow()
+	local s = st
+	for i = 1, 36 do
+		s = Physics.GetStateAtTime(s, now + i * 0.05, bw)
+		if not s then break end
+		path[i] = s.Position
+	end
+	return path, pathState
+end
+
+local function ownGoal(root)
+	local team = myTeam()
+	local best, bestD
+	for _, g in ipairs(goalParts()) do
+		if team and g.Parent and g.Parent.Name == team then return g end
+		local d = (g.Position - root.Position).Magnitude
+		if not bestD or d < bestD then best, bestD = g, d end
+	end
+	return best
+end
+
+local function moveTo(hum, root, spot, slack)
+	local d = Vector3.new(spot.X - root.Position.X, 0, spot.Z - root.Position.Z)
+	hum:Move(d.Magnitude > slack and d.Unit or Vector3.zero, false)
+end
+
+local function incomingShot(root, mouth, n, wAxis, wHalf, top)
+	local pts = ballPath()
+	local depth = (root.Position - mouth):Dot(n)
+	local contact, contactT
+	for i, p in ipairs(pts) do
+		local rel = p - mouth
+		local d = rel:Dot(n)
+		if not contact and d <= depth then contact, contactT = p, i * 0.05 end
+		if d <= 0 then
+			if math.abs(rel:Dot(wAxis)) > wHalf + 1.5 or p.Y > top + 1 then return end
+			return contact or p, contactT or i * 0.05
+		end
+	end
+end
+
+local function saveShot(hum, root, g, ball)
+	local mouth, n, wAxis, wHalf = goalFrame(g, ball)
+	local contact, t = incomingShot(root, mouth, n, wAxis, wHalf, g.Position.Y + g.Size.Y / 2)
+	if not contact then return false end
+	local to = contact - root.Position
+	local side = to:Dot(wAxis)
+	local gap = math.abs(side)
+	local short = math.max(gap - 2.2, 0)
+	local canRun = short / math.max(hum.WalkSpeed, 16) < t - 0.1
+	if canRun or t > math.clamp(0.15 + short / 30, 0.2, 0.7) or gap > 22 then
+		moveTo(hum, root, root.Position + wAxis * side, 0.7)
+		if to.Y > 3.5 and gap < 3 and t <= 0.35 then jump() end
+	else
+		diveAt(flat(wAxis * side))
+	end
+	return true
+end
+
+local function holdGoal(hum, root, g, ball)
+	local mouth, n, wAxis, wHalf = goalFrame(g, ball)
+	local rel = ball - mouth
+	local out = (flat(rel) or n) * math.clamp(rel.Magnitude * 0.12, 3, 8)
+	local side = math.clamp(out:Dot(wAxis), 4 - wHalf, wHalf - 4)
+	moveTo(hum, root, mouth + wAxis * side + n * math.max(out:Dot(n), 2), 0.8)
+end
+
+local lastPass
+local function interceptPass(hum, root)
+	local pts, st = ballPath()
+	if not st or st.LastKickerUserId == LP.UserId or st.Velocity.Magnitude < 8 then return false end
+	local team = myTeam()
+	if team and st.LastKickerTeamName == team then return false end
+	local speed = math.max(hum.WalkSpeed, 16)
+	for i = 1, math.min(#pts, 24) do
+		local rel = pts[i] - root.Position
+		local dist = Vector3.new(rel.X, 0, rel.Z).Magnitude
+		local t = i * 0.05
+		if dist <= cfg.interceptRange and rel.Y < 10 and dist - 2 <= speed * t then
+			if lastPass ~= st.StartedAt then
+				lastPass = st.StartedAt
+				S.intercepts += 1
+			end
+			moveTo(hum, root, pts[i], 0.5)
+			if rel.Y > 3.2 and dist < 4 and t <= 0.35 then jump() end
+			return true
+		end
+	end
+	return false
+end
+
+local function rushCarrier(hum, root, owner, keeper)
+	local ok, ch = pcall(function() return Actors.GetCharacter(Actors.GetByUserId(owner)) end)
+	local r = ok and ch and ch:FindFirstChild("HumanoidRootPart")
+	if not r then return false end
+	local team = myTeam()
+	local okT, theirs = pcall(Teams.GetCharacterTeamName, ch)
+	if team and okT and theirs == team then return false end
+	local rel = r.Position - root.Position
+	if Vector3.new(rel.X, 0, rel.Z).Magnitude > cfg.rushRange then return false end
+	local spot = r.Position + r.AssemblyLinearVelocity * 0.15
+	moveTo(hum, root, spot, 0.5)
+	if ch:GetAttribute("Dribbling") ~= true then
+		if keeper then
+			if diveAt(flat(spot - root.Position)) then S.rushes += 1 end
+		elseif os.clock() - lastTackle >= 0.5 then
+			slideAtCarrier()
+			S.rushes += 1
+		end
+	end
+	return true
+end
+
+local DEFENSE_BIND = "EzeISDefense"
+RunService:BindToRenderStep(DEFENSE_BIND, Enum.RenderPriority.Input.Value + 2, function()
+	if not (cfg.autoGK or cfg.intercept or cfg.rush) or S.charging then return end
+	local root, char = myRoot()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 or hum.WalkSpeed < 1 then return end
+	if char:GetAttribute("Ragdolled") or char:GetAttribute("Stunned") then return end
+	if Renderer.IsHidden() then return end
+	local owner = Renderer.GetOwnedUserId()
+	if owner == LP.UserId then return end
+	local keeper = isGoalkeeper()
+	local ok, err = pcall(function()
+		if cfg.rush and owner and rushCarrier(hum, root, owner, keeper) then return end
+		local ball = Renderer.GetPosition()
+		local g = cfg.autoGK and keeper and ball and ownGoal(root)
+		if g and owner == nil and saveShot(hum, root, g, ball) then return end
+		if cfg.intercept and owner == nil and interceptPass(hum, root) then return end
+		if g then holdGoal(hum, root, g, ball) end
+	end)
+	if not ok and S.defenseError ~= err then
+		S.defenseError = err
+		logLine("defense error: " .. tostring(err))
+	end
+end)
+table.insert(S.restore, function() pcall(RunService.UnbindFromRenderStep, RunService, DEFENSE_BIND) end)
+
 local function setGuard()
 	pcall(AEScript.SetAttribute, AEScript, "LocalAntiExploitEnabled", not (cfg.reach and alive()))
 end
@@ -734,7 +954,6 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechu
 if not alive() then pcall(function() Library:Unload() end) return end
 S.lib = Library
 
-local MovementC = require(Cli.Gameplay.Player.Movement)
 local function refreshSpeed()
 	pcall(MovementC.SetMultiplier, "EzeHubRefresh", { WalkSpeed = 1 })
 	pcall(MovementC.ClearMultiplier, "EzeHubRefresh")
@@ -802,6 +1021,24 @@ toggle(bl, "Tackle Reach Assist", "tackleAssist")
 bl:Slider({ name = "Tackle Range", min = 8, max = 23, default = cfg.tackleRange, decimals = 1, Callback = setCfg("tackleRange") })
 bl:Label({ name = "When you slide, it steers the slide at where the ball carrier will be, so tackles connect from the slide's full reach. The server checks slide length and hitbox, so those can't be made bigger." })
 liveLabel(bl, function() return "Dribbles: " .. S.dribbles .. "  |  Reaches: " .. S.reaches .. "  |  Assisted tackles: " .. S.tackles .. "  |  Flick reaches: " .. S.flicks end)
+
+local df = win:Tab({ name = "Defense", icon = "lucide:shield" })
+local gk = df:Section({ name = "Goalkeeper", side = "left" })
+toggle(gk, "Auto Goalkeeper", "autoGK")
+gk:Label({ name = "While you are the keeper, stands between the ball and your goal, runs to shots and dives for the ones it can't reach." })
+toggle(gk, "No Dive Recovery", "noRecovery")
+gk:Label({ name = "You can move again as soon as the dive ends. The wait between dives is set by the server and can't be removed." })
+liveLabel(gk, function() return "Dives: " .. S.dives end)
+local dd = df:Section({ name = "Field", side = "right" })
+toggle(dd, "Intercept Passes", "intercept")
+dd:Slider({ name = "Intercept Range", min = 3, max = 15, default = cfg.interceptRange, decimals = 1, Callback = setCfg("interceptRange") })
+dd:Label({ name = "Runs, or jumps for lobs, to opponent passes that come within range." })
+toggle(dd, "Close Range Rush", "rush")
+dd:Slider({ name = "Rush Range", min = 3, max = 15, default = cfg.rushRange, decimals = 1, Callback = setCfg("rushRange") })
+dd:Label({ name = "Runs at the ball carrier in range and slide tackles, or dives if you are the keeper." })
+toggle(dd, "No Ragdoll", "noRagdoll")
+dd:Label({ name = "Stays on your feet and moving when knocked over. The server still blocks kicking and tackling until the knockdown ends." })
+liveLabel(dd, function() return "Intercepts: " .. S.intercepts .. "  |  Rushes: " .. S.rushes end)
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local actions = miscTab:Section({ name = "Script", side = "left" })
