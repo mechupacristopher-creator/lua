@@ -14,6 +14,8 @@ Toggle the panel with **RightControl**.
 
 **Attack**
 - Silent Aim: every spike goes to the spot the other team needs the longest to reach, using where each player is running, how fast your spike travels and any blocker in the air at the net. No settings to tune
+- Aim Style: Open Spot (default) or Corners & Lines (the old aim: corners, lines and cuts furthest from everyone)
+- Serves always go deep and open
 - Lines and corners count; high contacts (3.6 m+) can go short and steep, low contacts go past the 10-foot line
 - Takes over every aim packet (spike, aim updates and curve), so the server only ever sees the hub's target, wherever your mouse is
 - Curve: bends deep spikes out and back in (needs the Curve trait)

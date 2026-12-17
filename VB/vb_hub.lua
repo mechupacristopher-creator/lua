@@ -1,4 +1,4 @@
-local VERSION = "1.5.0"
+local VERSION = "1.5.1"
 local CFG_FILE = "vb_hub_cfg.json"
 
 local G = getgenv()
@@ -21,7 +21,7 @@ local IC = require(RS:WaitForChild("VBClient"):WaitForChild("InputCtl"))
 local Config = require(RS:WaitForChild("VB"):WaitForChild("Config"))
 local BallMath = require(RS.VB:WaitForChild("BallMath"))
 
-local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62 }
+local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62, aimStyle = "Open Spot" }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do if cfg[k] ~= nil then cfg[k] = v end end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
@@ -36,9 +36,8 @@ local function geo()
 	return M, M.origin, M.myTeam == 1 and 1 or -1, M.depth or 33.5, (M.width or 37.5) / 2
 end
 
-local INSET = 1.2
+local INSET = 0.6
 local SAFE = 0.3
-local MAX_ANGLE = math.tan(math.rad(48))
 local RUN = 24
 local REACT = 0.25
 
@@ -83,7 +82,12 @@ local function computeSpot()
 	local me = Vector2.new((root.Position.X - o.X) * side, root.Position.Z - o.Z)
 	local speed = math.max(S.spikeSpeed, 30)
 	local netClear = Config.NetHeight + Config.Ball.Radius + 1.6
+	local serving = IC.Serving == true
+	if serving then minX = 16 end
+	local classic = serving or cfg.aimStyle == "Corners & Lines"
+	local high = not serving and meters >= 3.6
 	local best, bestScore
+	local cands = {}
 	local step = 1
 	local x = minX
 	while x <= ex + 0.001 do
@@ -91,28 +95,68 @@ local function computeSpot()
 		while z <= sz + 0.001 do
 			local p = Vector2.new(math.min(x, ex), math.min(z, sz))
 			local flight = math.sqrt((p - me).Magnitude ^ 2 + cy * cy) / speed
-			local clears = me.X >= -0.5 or cy * p.X / (p.X - me.X) >= netClear and math.abs(p.Y - me.Y) <= (p.X - me.X) * MAX_ANGLE
-			local reach = 99
+			local clears = me.X >= -0.5 or cy * p.X / (p.X - me.X) >= netClear
+			local reach, gap = 99, 60
 			for _, e in ipairs(foes) do
+				local d = (e.p - p).Magnitude
+				if d < gap then gap = d end
 				local t = REACT + math.max(0, (e.p - p).Magnitude - 4.5) / RUN
 				if e.air and e.p.X < 5 then
 					local f = (e.p.X - me.X) / (p.X - me.X)
-					if f > 0 and f < 1 and math.abs(me.Y + (p.Y - me.Y) * f - e.p.Y) < 3 then t = -1 end
+					local miss = math.abs(me.Y + (p.Y - me.Y) * f - e.p.Y)
+					if f > 0 and f < 1 then
+						if miss < 3 then t = -1 end
+						gap = math.min(gap, miss * 2)
+					end
 				end
 				if t < reach then reach = t end
 			end
-			local score = math.min(reach - flight, SAFE) * 4 - flight - (clears and 0 or 50)
+			local score
+			if classic then
+				score = math.min(gap, 16) + gap * 0.1 + 1.5 * (math.abs(p.Y) / sz) ^ 4
+				if high then
+					score += 4 * (1 - (p.X - minX) / (ex - minX))
+				else
+					score += 1.5 * (p.X / ex) ^ 4
+				end
+			else
+				score = math.min(reach - flight, SAFE) * 4 - flight
+			end
+			if not clears and not serving then score -= 100 end
 			if not bestScore or score > bestScore then best, bestScore = p, score end
+			table.insert(cands, { p = p, s = score })
 			z += step
 		end
 		if x >= ex then break end
 		x = math.min(x + step, ex)
 	end
+	local tol = classic and 2.5 or 0.25
+	local pool = {}
+	for _, c in ipairs(cands) do
+		if c.s >= bestScore - tol then table.insert(pool, c.p) end
+	end
+	local jump = S.jumpId or 0
+	if S.pickJump ~= jump or not S.pickSpot then
+		local fresh = {}
+		for _, q in ipairs(pool) do
+			if not S.lastPick or (q - S.lastPick).Magnitude > 8 then table.insert(fresh, q) end
+		end
+		local from = #fresh > 0 and fresh or pool
+		S.pickSpot = from[math.random(1, #from)]
+		S.pickJump = jump
+	end
+	local near, nd = best, math.huge
+	for _, q in ipairs(pool) do
+		local d = (q - S.pickSpot).Magnitude
+		if d < nd then near, nd = q, d end
+	end
+	best = near
+	S.pickSpot = best
 	local out = best.Y >= 0 and 1 or -1
 	S.spot = Vector3.new(o.X + best.X * side, o.Y, o.Z + best.Y)
 	S.pitch = Config.ComputeAimPitchRad(root.Position, S.spot)
 	S.curveFrom = best.X >= 12 and Vector3.new(o.X + (best.X - 12) * side, o.Y, o.Z + best.Y + out * 10) or nil
-	S.lastSpot = string.format("depth %.1f, side %.1f, %.2fs to reach, contact %.2fm", best.X, best.Y, bestScore, meters)
+	S.lastSpot = string.format("depth %.1f, side %.1f, contact %.2fm", best.X, best.Y, meters)
 end
 
 local function faceDir()
@@ -126,7 +170,21 @@ end
 conn(RunService.Heartbeat:Connect(function()
 	if not cfg.silentAim then return end
 	local now = os.clock()
-	local rate = IC.GetMode and IC.GetMode() ~= "ground" and 0.05 or 0.25
+	local grounded = not IC.GetMode or IC.GetMode() == "ground"
+	if not grounded and S.wasGrounded then
+		S.lastPick = S.pickSpot
+		S.jumpId = (S.jumpId or 0) + 1
+		S.scanT = 0
+	end
+	S.wasGrounded = grounded
+	local serving = IC.Serving == true
+	if serving and not S.wasServing then
+		S.lastPick = S.pickSpot
+		S.jumpId = (S.jumpId or 0) + 1
+		S.scanT = 0
+	end
+	S.wasServing = serving
+	local rate = grounded and 0.25 or 0.05
 	if now - (S.scanT or 0) >= rate then
 		S.scanT = now
 		pcall(computeSpot)
@@ -578,7 +636,11 @@ local atk = win:Tab({ name = "Attack", icon = "lucide:crosshair" })
 local sa = atk:Section({ name = "Silent Aim", side = "left" })
 toggle(sa, "Silent Aim", "silentAim")
 toggle(sa, "Aim Serves Too", "aimServe")
-sa:Label({ name = "Every spike goes to the spot the other team needs the longest to reach, using where they are running and how fast your spike travels. Lines and corners count. High contacts (3.6 m+) can go short and steep, low contacts go past the 10-foot line." })
+sa:Dropdown({ name = "Aim Style", items = { "Open Spot", "Corners & Lines" }, default = cfg.aimStyle, Callback = function(v)
+	if type(v) == "table" then v = v[1] end
+	if v and cfg.aimStyle ~= v then cfg.aimStyle = v saveCfg() end
+end })
+sa:Label({ name = "Open Spot: the quickest spot nobody can reach in time. Corners & Lines: the corner, line or cut furthest from everyone, steep past the net when your contact is high." })
 toggle(sa, "Curve", "curve")
 toggle(sa, "Mid-Spike Redirect", "redirect")
 sa:Label({ name = "Curve trait only: bends deep spikes out and back in, then re-aims the ball right after contact to wherever is most open at that moment." })
