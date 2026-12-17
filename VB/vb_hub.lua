@@ -1,4 +1,4 @@
-local VERSION = "1.5.1"
+local VERSION = "1.5.2"
 local CFG_FILE = "vb_hub_cfg.json"
 
 local G = getgenv()
@@ -121,6 +121,7 @@ local function computeSpot()
 				end
 			else
 				score = math.min(reach - flight, SAFE) * 4 - flight
+				if high then score += 1.2 * (1 - (p.X - minX) / (ex - minX)) end
 			end
 			if not clears and not serving then score -= 100 end
 			if not bestScore or score > bestScore then best, bestScore = p, score end
