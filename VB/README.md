@@ -13,17 +13,24 @@ Toggle the panel with **RightControl**.
 ## Features
 
 **Attack**
-- Silent Aim: scans the whole court and spikes the spot furthest from every enemy, using where they are running to; blockers at the net cover the area behind them
-- Steep spikes: on high contacts (3.6 m+, straight down at 4.0 m) it hits just past the net; low contacts aim past the 10-foot line, deep and open
-- Sends the exact aim angle, so the server no longer shortens or stretches the spike
-- Curve Into Corners: bends the ball out and back in on deep sideline targets (needs the Curve trait)
+- Silent Aim: every spike goes to the spot the other team needs the longest to reach, using where each player is running, how fast your spike travels and any blocker in the air at the net. No settings to tune
+- Lines and corners count; high contacts (3.6 m+) can go short and steep, low contacts go past the 10-foot line
+- Takes over every aim packet (spike, aim updates and curve), so the server only ever sees the hub's target, wherever your mouse is
+- Curve: bends deep spikes out and back in (needs the Curve trait)
+- Mid-Spike Redirect: re-aims the ball right after contact to wherever is most open at that moment (needs the Curve trait)
 - Aim Serves Too
-- Auto Spike Timing: swings only when the ball is yours to play, at the peak of the game's own spike quality score, so it works with every style (Thunder included); also hits your serves (just toss)
-- Reach Boost: sends the mobile assist flag for a bigger hitbox and wider aim (experimental)
-- Line Inset, Clear Distance, Prefer Steep, Prefer Sidelines, Net Gap, Predict Movement, Curve Width and Min Contact Quality sliders
+- Instant Turn: your character snaps to its facing instead of turning slowly
+- Auto Spike Timing: swings at the best contact for your style when the ball is yours; also hits your serves (just toss)
+- Auto Approach + Jump: runs under the set and jumps on time for your style (Thunder taps early for the perfect double-tap, Beast Pounce starts from the back for momentum)
+- Long Reach: hits the ball from far away in the air by snapping next to it for the contact and back; with Auto Spike Timing it waits for the best height, otherwise it fires when you click
+
+**Defense**
+- Auto Bump, Auto Dive and Auto Move To Ball
 
 **Style**
 - Thunder Auto Double-Tap: tap jump once and the hub presses the second tap at the perfect moment for the +48% Thunder jump
+- Azure Charge + Release: starts charging on takeoff and releases in the Dragon window before the hover runs out
+- Jump Boost
 
 ## Notes
 
