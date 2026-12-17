@@ -36,9 +36,11 @@ local function geo()
 	return M, M.origin, M.myTeam == 1 and 1 or -1, M.depth or 33.5, (M.width or 37.5) / 2
 end
 
-local INSET = 0.3
+local INSET = 1.2
+local SAFE = 0.3
+local MAX_ANGLE = math.tan(math.rad(48))
 local RUN = 24
-local REACT = 0.15
+local REACT = 0.25
 
 local function enemies(o, side, depth, hw)
 	local list = {}
@@ -80,24 +82,26 @@ local function computeSpot()
 	local minX = meters >= 4 and 2.5 or meters >= 3.6 and 4 or 7.6
 	local me = Vector2.new((root.Position.X - o.X) * side, root.Position.Z - o.Z)
 	local speed = math.max(S.spikeSpeed, 30)
+	local netClear = Config.NetHeight + Config.Ball.Radius + 1.6
 	local best, bestScore
-	local step = 0.75
+	local step = 1
 	local x = minX
 	while x <= ex + 0.001 do
 		local z = -sz
 		while z <= sz + 0.001 do
 			local p = Vector2.new(math.min(x, ex), math.min(z, sz))
 			local flight = math.sqrt((p - me).Magnitude ^ 2 + cy * cy) / speed
+			local clears = me.X >= -0.5 or cy * p.X / (p.X - me.X) >= netClear and math.abs(p.Y - me.Y) <= (p.X - me.X) * MAX_ANGLE
 			local reach = 99
 			for _, e in ipairs(foes) do
-				local t = math.max(0, (e.p - p).Magnitude - 3.5) / RUN
+				local t = REACT + math.max(0, (e.p - p).Magnitude - 4.5) / RUN
 				if e.air and e.p.X < 5 then
 					local f = (e.p.X - me.X) / (p.X - me.X)
 					if f > 0 and f < 1 and math.abs(me.Y + (p.Y - me.Y) * f - e.p.Y) < 3 then t = -1 end
 				end
 				if t < reach then reach = t end
 			end
-			local score = reach - flight
+			local score = math.min(reach - flight, SAFE) * 4 - flight - (clears and 0 or 50)
 			if not bestScore or score > bestScore then best, bestScore = p, score end
 			z += step
 		end
@@ -121,7 +125,12 @@ end
 
 conn(RunService.Heartbeat:Connect(function()
 	if not cfg.silentAim then return end
-	pcall(computeSpot)
+	local now = os.clock()
+	local rate = IC.GetMode and IC.GetMode() ~= "ground" and 0.05 or 0.25
+	if now - (S.scanT or 0) >= rate then
+		S.scanT = now
+		pcall(computeSpot)
+	end
 	local dir, root = faceDir()
 	S.dir = dir
 	if IC.GetMode and IC.GetMode() ~= "ground" and not (IC.Serving and not IC.Tossed) then
@@ -422,6 +431,12 @@ conn(RunService.Heartbeat:Connect(function()
 	if dt <= lead and flat < 4 then
 		approachJumped = os.clock()
 		task.spawn(function()
+			local fwd = S.dir or Vector3.new(side, 0, 0)
+			for _ = 1, 3 do
+				moveGoal = nil
+				root.CFrame = CFrame.lookAt(root.Position, root.Position + fwd)
+				RunService.Heartbeat:Wait()
+			end
 			IC.JumpDown()
 			task.wait()
 			IC.JumpUp()
@@ -434,6 +449,21 @@ conn(RunService.Heartbeat:Connect(function()
 		end)
 	end
 end))
+
+local origStep = Config.StepAirFacingXZ
+local function attacking()
+	if IC.GetMode() ~= "ground" then return true end
+	local M = IC.Match
+	local ok, bi = pcall(IC.BallInfo)
+	return M and ok and type(bi) == "table" and bi.live and bi.team == M.myTeam and bi.toPlay == M.myTeam and (bi.touches or 0) >= 1 and (bi.touches or 0) < 3 and bi.lastHitter ~= LP.Character
+end
+Config.StepAirFacingXZ = function(cur, desired, ...)
+	if alive() and cfg.silentAim and S.dir and not IC.Serving then
+		local ok, att = pcall(attacking)
+		if ok and att then desired = S.dir end
+	end
+	return origStep(cur, desired, ...)
+end
 
 local busy, lastDive, boosted = false, 0, false
 local TURN_KEYS = { "GroundTurnSpeed", "AirTurnSpeed", "AirPitchSpeed" }
@@ -453,8 +483,10 @@ conn(RunService.Heartbeat:Connect(function()
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not root or not hum then return end
-	local mods = Config.ComputeTraitModifiers(char) or {}
-	S.hasCurve = mods.hasCurve == true
+	if os.clock() - (S.modsT or 0) > 0.5 then
+		S.modsT = os.clock()
+		S.hasCurve = (Config.ComputeTraitModifiers(char) or {}).hasCurve == true
+	end
 	if cfg.instantTurn ~= S.turnOn then S.turnOn = cfg.instantTurn applyTurn() end
 
 	if cfg.jumpBoost > 1 then
@@ -604,6 +636,7 @@ function S.Unload()
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() RunService:UnbindFromRenderStep("EzeVBMove") end)
 	IC.PrimaryDown, IC.PrimaryUp = origDown, origUp
+	Config.StepAirFacingXZ = origStep
 	cfg.instantTurn = false
 	pcall(applyTurn)
 	pcall(function() Library:Unload() end)
