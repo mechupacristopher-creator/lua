@@ -39,3 +39,4 @@ Toggle the panel with **RightControl**.
 
 - Everything starts **off**. Settings are saved.
 - Running the script again replaces the previous copy.
+- Auto Load After Teleport (Misc tab, on by default): the hub loads itself again when you move to another server, like joining a casual match from the lobby.

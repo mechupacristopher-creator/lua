@@ -1,4 +1,4 @@
-local VERSION = "1.5.2"
+local VERSION = "1.5.3"
 local CFG_FILE = "vb_hub_cfg.json"
 
 local G = getgenv()
@@ -21,7 +21,7 @@ local IC = require(RS:WaitForChild("VBClient"):WaitForChild("InputCtl"))
 local Config = require(RS:WaitForChild("VB"):WaitForChild("Config"))
 local BallMath = require(RS.VB:WaitForChild("BallMath"))
 
-local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62, aimStyle = "Open Spot" }
+local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62, aimStyle = "Open Spot", autoReload = true }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do if cfg[k] ~= nil then cfg[k] = v end end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
@@ -604,6 +604,17 @@ conn(RunService.Heartbeat:Connect(function()
 	end
 end))
 
+local queueTp = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+if queueTp then
+	conn(LP.OnTeleport:Connect(function(state)
+		if state == Enum.TeleportState.Failed then S.queued = false end
+		if state == Enum.TeleportState.Started and cfg.autoReload and alive() and not S.queued then
+			S.queued = true
+			pcall(queueTp, 'loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/loader.lua"))()')
+		end
+	end))
+end
+
 conn(Remotes:WaitForChild("Event").OnClientEvent:Connect(function(kind, data)
 	if kind ~= "point" or type(data) ~= "table" or typeof(data.at) ~= "Vector3" then return end
 	local M, o, side = geo()
@@ -692,6 +703,8 @@ end)
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local actions = miscTab:Section({ name = "Script", side = "left" })
 actions:Label({ name = "v" .. VERSION .. " - RightControl toggles the UI" })
+toggle(actions, "Auto Load After Teleport", "autoReload")
+actions:Label({ name = "Loads the hub again by itself when you move to another server, like joining a casual match from the lobby." })
 actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
 
 function S.Unload()
