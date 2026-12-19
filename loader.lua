@@ -24,6 +24,7 @@ local GAMES = {
 	[10773075885] = { "GUILD WARS", "GW/guildwars_hub.lua" },
 	[9534705677] = { "Sniper Arena", "SA/sniperarena_hub.lua" },
 	[10775514530] = { "Chess Battle", "CB/chessbattle_hub.lua" },
+	[10773435967] = { "Shinobi Origins", "SO/shinobiorigins_hub.lua" },
 }
 
 local function notify(text)
