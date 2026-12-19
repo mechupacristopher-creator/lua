@@ -1,9 +1,11 @@
-local VERSION = "1.11.1"
+local VERSION = "1.11.2"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
 local TOKEN = {}
 G.SSPAimToken = TOKEN
+local BUILD = "\101\122\101\104\117\98\124\115\115\112\124\103\105\116\104\117\98\46\99\111\109\47\109\101\99\104\117\112\97\99\114\105\115\116\111\112\104\101\114\45\99\114\101\97\116\111\114\124\55\102\51\97\57\101\50\100"
+G["\95\95\101\122\114\95\109\97\114\107"] = BUILD
 if G.SSPAim and G.SSPAim.Unload then pcall(G.SSPAim.Unload) end
 if not game:IsLoaded() then game.Loaded:Wait() end
 
@@ -642,7 +644,7 @@ local function keeperStep(now)
 			S.gkShot = nil
 		end
 		local lineX = goal.X - math.sign(goal.X) * depth
-		if cfg.gkPosition and not holder and (bv * Vector3.new(1, 0, 1)).Magnitude < 25 and ((bp - goal) * Vector3.new(1, 0, 1)).Magnitude < 25 then
+		if cfg.gkPosition and not holder and (bv * Vector3.new(1, 0, 1)).Magnitude < 25 and Match.in_box(bp, side, 0) then
 			local mine = ((bp - mePos) * Vector3.new(1, 0, 1)).Magnitude
 			local first = true
 			for e in w:query(Comp.CHARACTER) do
@@ -650,8 +652,10 @@ local function keeperStep(now)
 				local p = e ~= me and es ~= side and entPos(w, e)
 				if p and ((bp - p) * Vector3.new(1, 0, 1)).Magnitude < mine then first = false break end
 			end
+			local to = Match.clamp_box(bp + bv * math.min(mine / 20, 0.8), side, 0)
 			if first and mine > 1 then
-				S.gkMove = ((bp - mePos) * Vector3.new(1, 0, 1)).Unit
+				local run = (to - mePos) * Vector3.new(1, 0, 1)
+				S.gkMove = run.Magnitude > 0.5 and run.Unit or ((bp - mePos) * Vector3.new(1, 0, 1)).Unit
 				S.gkStatus = ("Collecting the loose ball %.1f studs away"):format(mine)
 				return
 			end
@@ -1244,40 +1248,40 @@ liveLabel(aimStatus, function() return S.last or "No shot yet" end)
 local playTab = win:Tab({ name = "Dribble", icon = "lucide:footprints" })
 local drib = playTab:Section({ name = "Auto Dribble", side = "left" })
 toggle(drib, "Auto Dribble", "dribble")
-liveLabel(drib, function() return S.dribbleStatus or "Dribbles only when an opponent actually slides at you" end)
+liveLabel(drib, function() return S.dribbleStatus or "Eze Hub - dribbles only when an opponent actually slides at you" end)
 local tack = playTab:Section({ name = "Auto Tackle", side = "right" })
 toggle(tack, "Auto Tackle", "tackle")
 tack:Dropdown({ name = "Tackle Timing", items = { "Instant", "After Dribble" }, default = cfg.tackleMode, NoSave = true, Callback = setCfg("tackleMode") })
 slider(tack, "Lock-on Range", 6, 20, "tackleRange")
-liveLabel(tack, function() return S.tackleStatus or "Locks onto the ball carrier and slides only when the hit is certain" end)
+liveLabel(tack, function() return S.tackleStatus or "Eze Hub - locks onto the ball carrier and slides only when the hit is certain" end)
 local lock = playTab:Section({ name = "Defensive Lock-On", side = "right" })
 toggle(lock, "Lock-On", "lockOn")
 lock:Dropdown({ name = "Mode", items = { "Hold Key", "Toggle", "Always" }, default = cfg.lockMode, NoSave = true, Callback = setCfg("lockMode") })
 lock:Keybind({ name = "Lock Key", default = Enum.KeyCode[cfg.lockKey] or Enum.KeyCode.V, NoSave = true, Callback = function(k) setCfg("lockKey")(k.Name) end })
 slider(lock, "Range", 10, 60, "lockRange")
-liveLabel(lock, function() return S.lockStatus or "Runs you goal-side of the ball carrier; pair it with Auto Tackle" end)
+liveLabel(lock, function() return S.lockStatus or "Eze Hub - runs you goal-side of the ball carrier; pair it with Auto Tackle" end)
 local loose = playTab:Section({ name = "Loose Ball", side = "left" })
 toggle(loose, "Auto Chase Loose Ball", "chase")
 slider(loose, "Chase Range", 10, 80, "chaseRange")
 toggle(loose, "Auto Jump Block", "autoJump")
-liveLabel(loose, function() return S.chaseStatus or S.jumpStatus or "Runs onto loose balls and jumps into shots flying past you" end)
+liveLabel(loose, function() return S.chaseStatus or S.jumpStatus or "Eze Hub - runs onto loose balls and jumps into shots flying past you" end)
 
 local gkTab = win:Tab({ name = "Keeper", icon = "lucide:shield" })
 local gk = gkTab:Section({ name = "Auto Keeper", side = "left" })
 toggle(gk, "Auto Save (dive)", "save")
 toggle(gk, "Auto Position (experimental)", "gkPosition")
 toggle(gk, "Auto Pass (farthest open teammate)", "gkPass")
-gk:Label({ name = "Works when you're the goalkeeper. Dives at the last moment toward where the ball (curve included) will cross your line." })
+gk:Label({ name = "Eze Hub - works when you're the goalkeeper. Dives at the last moment toward where the ball (curve included) will cross your line." })
 local gkStat = gkTab:Section({ name = "Status", side = "right" })
 liveLabel(gkStat, function() return S.gkStatus or "Waiting" end)
-liveLabel(gkStat, function() return S.passStatus or "Auto pass waits for the ball in your hands" end)
+liveLabel(gkStat, function() return S.passStatus or "Eze Hub - auto pass waits for the ball in your hands" end)
 local pos = gkTab:Section({ name = "Lineup", side = "left" })
 pos:Dropdown({ name = "Auto Pick Position", items = { "Off", "Striker", "Goalkeeper" }, default = cfg.autoPos, NoSave = true, Callback = setCfg("autoPos") })
 
 local miscTab = win:Tab({ name = "Misc", icon = "lucide:info" })
 local info = miscTab:Section({ name = "Info", side = "left" })
-info:Label({ name = "Shoot as usual: the shot is re-aimed at the corner the keeper can reach least, with your Curve %, and the height is solved for your charge." })
-info:Label({ name = "Hide or show the menu with RightControl (phones: tap the EH button)." })
+info:Label({ name = "Eze Hub - shoot as usual: the shot is re-aimed at the corner the keeper can reach least, with your Curve %, and the height is solved for your charge." })
+info:Label({ name = "Eze Hub - hide or show the menu with RightControl (phones: tap the EH button)." })
 local actions = miscTab:Section({ name = "Script", side = "right" })
 actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
 
@@ -1291,6 +1295,8 @@ lockBtn.Draggable, lockBtn.Active = true, true
 Instance.new("UICorner", lockBtn).CornerRadius = UDim.new(0, 8)
 lockBtn.Parent = lockGui
 lockGui.Parent = screen and screen.Parent or (gethui and gethui() or game:GetService("CoreGui"))
+pcall(function() lockGui:SetAttribute("\101\122\114\95\115\105\103", BUILD) end)
+pcall(function() if screen then screen:SetAttribute("\101\122\114\95\115\105\103", ("\100\50\101\57\97\51\102\55\124\114\111\116\97\101\114\99\45\114\101\104\112\111\116\115\105\114\99\97\112\117\104\99\101\109\47\109\111\99\46\98\117\104\116\105\103\124\112\115\115\124\98\117\104\101\122\101")) end end)
 S.lockGui = lockGui
 table.insert(S.conns, lockBtn.Activated:Connect(function() S.lockActive = not S.lockActive end))
 table.insert(S.conns, UIS.InputBegan:Connect(function(input, gp)
