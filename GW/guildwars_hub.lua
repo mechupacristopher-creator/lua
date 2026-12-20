@@ -838,17 +838,19 @@ local function banner(tab)
 		line.TextSize = row[2]
 		line.TextColor3 = Color3.new(1, 1, 1)
 	end
-	local holder = sec:Label({ name = " " }).instance
-	task.spawn(pcall, function()
-		local file = "guildwars_banner.png"
-		if not (isfile and isfile(file)) then writefile(file, game:HttpGet(REPO .. "GW/banner.png")) end
-		local image = Instance.new("ImageLabel")
-		image.BackgroundTransparency = 1
-		image.Size = UDim2.fromOffset(200, 207)
-		image.ScaleType = Enum.ScaleType.Fit
-		image.Image = getcustomasset(file)
-		image.Parent = holder
-	end)
+	for _, pic in ipairs({ { "banner", 207 }, { "banner2", 200 } }) do
+		local holder = sec:Label({ name = " " }).instance
+		task.spawn(pcall, function()
+			local file = "guildwars_" .. pic[1] .. ".png"
+			if not (isfile and isfile(file)) then writefile(file, game:HttpGet(REPO .. "GW/" .. pic[1] .. ".png")) end
+			local image = Instance.new("ImageLabel")
+			image.BackgroundTransparency = 1
+			image.Size = UDim2.fromOffset(200, pic[2])
+			image.ScaleType = Enum.ScaleType.Fit
+			image.Image = getcustomasset(file)
+			image.Parent = holder
+		end)
+	end
 end
 banner(aimTab)
 
