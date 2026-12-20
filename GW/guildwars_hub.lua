@@ -720,8 +720,11 @@ if not alive() then return end
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
+local function fovSize()
+	return cfg.aimFov * math.max(workspace.CurrentCamera.ViewportSize.Y, 1) / 1080
+end
 local function aimHeld()
-	if cfg.aimKey == "Siempre" then return true end
+	if cfg.aimKey == "Siempre" or (UIS.TouchEnabled and not UIS.MouseEnabled) then return true end
 	return UIS:IsMouseButtonPressed(cfg.aimKey == "Clic Izquierdo" and Enum.UserInputType.MouseButton1 or Enum.UserInputType.MouseButton2)
 end
 
@@ -753,7 +756,7 @@ local function screenGap(model)
 	if not part or (part.Position - cam.CFrame.Position).Magnitude > cfg.aimRange then return nil end
 	local point, visible = cam:WorldToViewportPoint(part.Position)
 	local gap = (Vector2.new(point.X, point.Y) - cam.ViewportSize / 2).Magnitude
-	if not visible or gap > cfg.aimFov then return nil end
+	if not visible or gap > fovSize() then return nil end
 	return gap, part
 end
 
@@ -801,7 +804,7 @@ local function aimStep(dt)
 	local armed = cfg.aim and ready and heldModel() ~= nil and not LP.Character:GetAttribute("InSafeZone")
 	if fovCircle then
 		fovCircle.Position = cam.ViewportSize / 2
-		fovCircle.Radius = cfg.aimFov
+		fovCircle.Radius = fovSize()
 		fovCircle.Visible = cfg.aim and cfg.showFov
 	end
 	if not armed or Look.curseurLibre or not aimHeld() then
