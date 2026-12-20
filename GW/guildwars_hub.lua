@@ -1,4 +1,4 @@
-local VERSION = "1.6.0"
+local VERSION = "1.7.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -15,7 +15,7 @@ local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/ma
 local CFG_FILE = "guildwars_hub_cfg.json"
 
 local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
-	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false }
+	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, esp = false, espBots = true, fullbright = false, noFog = false, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(data) == "table" then
@@ -948,6 +948,220 @@ rs:Label({ name = "Lo bloqueado solo lo ves tú y nunca se envía al servidor. L
 rs:Label({ name = "La pantalla de kill la ve el jugador que matas, así que una de pago no hace nada." })
 
 local miscTab = win:Tab({ name = "Otros", icon = "lucide:settings" })
+local okSlide, SlideAnim = pcall(function() return require(Weapons:WaitForChild("SlideAnim", 10)) end)
+restoreIdentity()
+local slideTune = okSlide and type(SlideAnim) == "table" and type(SlideAnim.Tune) == "table" and SlideAnim.Tune or nil
+local slideOld = slideTune and { Cooldown = slideTune.Cooldown, WindCount = slideTune.WindCount }
+local function applySlide()
+	if not slideTune then return end
+	if cfg.noSlideCooldown then
+		slideTune.Cooldown, slideTune.WindCount = 0, math.huge
+		if okAim then Look.WindedUntil = 0 end
+	else
+		slideTune.Cooldown, slideTune.WindCount = slideOld.Cooldown, slideOld.WindCount
+	end
+end
+applySlide()
+local Lighting = game:GetService("Lighting")
+local lightOld, fogOld = nil, nil
+
+local function applyLighting()
+	if cfg.fullbright then
+		lightOld = lightOld or { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient }
+		Lighting.Brightness, Lighting.ClockTime, Lighting.GlobalShadows = 2, 14, false
+		Lighting.Ambient, Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 150), Color3.fromRGB(150, 150, 150)
+	elseif lightOld then
+		for key, value in pairs(lightOld) do Lighting[key] = value end
+		lightOld = nil
+	end
+	local air = Lighting:FindFirstChildOfClass("Atmosphere")
+	if cfg.noFog then
+		fogOld = fogOld or { FogEnd = Lighting.FogEnd, FogStart = Lighting.FogStart, air = air, Density = air and air.Density, Haze = air and air.Haze }
+		Lighting.FogEnd, Lighting.FogStart = 1e9, 1e9
+		if air then air.Density, air.Haze = 0, 0 end
+	elseif fogOld then
+		Lighting.FogEnd, Lighting.FogStart = fogOld.FogEnd, fogOld.FogStart
+		if fogOld.air and fogOld.air.Parent then fogOld.air.Density, fogOld.air.Haze = fogOld.Density, fogOld.Haze end
+		fogOld = nil
+	end
+end
+
+local jumpRules, jumpOld
+local function findJumpRules()
+	if jumpRules ~= nil then return jumpRules end
+	jumpRules = false
+	local script = LP.PlayerScripts:FindFirstChild("RouladeClient", true)
+	if not script or not getgc then return false end
+	for _, fn in ipairs(getgc()) do
+		if type(fn) == "function" and islclosure(fn) and debug.info(fn, "n") == "updateJumpRules" then
+			local ok, env = pcall(getfenv, fn)
+			if ok and env.script == script and type(debug.getupvalue(fn, 3)) == "number" then
+				jumpRules = fn
+				jumpOld = debug.getupvalue(fn, 3)
+				break
+			end
+		end
+	end
+	return jumpRules
+end
+
+local function applyMovement()
+	if not okAim then return end
+	if cfg.infStamina then
+		Look.endurance = Look.enduranceMax or 150
+		Look.WindedUntil = 0
+	end
+	if cfg.noJumpDelay or jumpRules then
+		local fn = findJumpRules()
+		if fn then debug.setupvalue(fn, 3, cfg.noJumpDelay and 0 or jumpOld) end
+	end
+end
+
+local espFolder = Instance.new("Folder")
+espFolder.Name = "EzeESP"
+pcall(function() espFolder.Parent = gethui and gethui() or game:GetService("CoreGui") end)
+local espItems = {}
+
+local function espTargets()
+	local list = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LP and player.Character and not (okAim and Crew.memeEquipe(LP, player)) then list[player.Character] = player.DisplayName end
+	end
+	if cfg.espBots then
+		for _, name in ipairs({ "Dummies", "HoodLocal" }) do
+			local folder = workspace:FindFirstChild(name)
+			for _, model in ipairs(folder and folder:GetChildren() or {}) do
+				if model:IsA("Model") then list[model] = model.Name end
+			end
+		end
+	end
+	return list
+end
+
+local function clearEsp()
+	for model, item in pairs(espItems) do
+		item.glow:Destroy()
+		item.tag:Destroy()
+		espItems[model] = nil
+	end
+end
+
+local function updateEsp()
+	if not cfg.esp then return clearEsp() end
+	local want = espTargets()
+	for model, item in pairs(espItems) do
+		if not want[model] or not model.Parent then
+			item.glow:Destroy()
+			item.tag:Destroy()
+			espItems[model] = nil
+		end
+	end
+	local me = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	for model, name in pairs(want) do
+		local head = model:FindFirstChild("Head")
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		if head and hum then
+			local item = espItems[model]
+			if not item then
+				local glow = Instance.new("Highlight")
+				glow.FillColor, glow.OutlineColor = Color3.fromRGB(255, 60, 60), Color3.new(1, 1, 1)
+				glow.FillTransparency, glow.OutlineTransparency = 0.6, 0
+				glow.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				glow.Adornee, glow.Parent = model, espFolder
+				local tag = Instance.new("BillboardGui")
+				tag.AlwaysOnTop, tag.Size, tag.StudsOffset = true, UDim2.fromOffset(200, 36), Vector3.new(0, 2.5, 0)
+				local text = Instance.new("TextLabel")
+				text.BackgroundTransparency, text.Size = 1, UDim2.fromScale(1, 1)
+				text.TextColor3, text.TextStrokeTransparency = Color3.new(1, 1, 1), 0.3
+				text.FontFace, text.TextSize = Font.fromEnum(Enum.Font.GothamBold), 13
+				text.Parent = tag
+				tag.Parent = espFolder
+				item = { glow = glow, tag = tag, text = text }
+				espItems[model] = item
+			end
+			item.tag.Adornee = head
+			local distance = me and math.floor((head.Position - me.Position).Magnitude) or 0
+			item.text.Text = string.format("%s\n%d HP  |  %d m", name, math.floor(hum.Health), distance)
+		end
+	end
+end
+
+local nameSaved = {}
+local function applyStreamer()
+	local names = { LP.Name, LP.DisplayName }
+	if cfg.streamer then
+		local char = LP.Character
+		for _, gui in ipairs(char and char:GetDescendants() or {}) do
+			if gui:IsA("BillboardGui") and gui.Enabled then
+				nameSaved[gui] = true
+				gui.Enabled = false
+			end
+		end
+		for _, label in ipairs(LP.PlayerGui:GetDescendants()) do
+			if label:IsA("TextLabel") or label:IsA("TextButton") then
+				for _, name in ipairs(names) do
+					if label.Text:find(name, 1, true) then
+						if nameSaved[label] == nil then nameSaved[label] = label.Text end
+						label.Text = label.Text:gsub(name:gsub("%p", "%%%0"), "Eze Hub")
+					end
+				end
+			end
+		end
+	else
+		for item, old in pairs(nameSaved) do
+			if item.Parent then
+				if old == true then item.Enabled = true else item.Text = old end
+			end
+		end
+		table.clear(nameSaved)
+	end
+end
+
+local soundIds = { ["Ninguno"] = false, ["Ping"] = "rbxasset://sounds/electronicpingshort.wav", ["Clic"] = "rbxasset://sounds/button.wav", ["Oof"] = "rbxasset://sounds/uuhhh.mp3", ["Espada"] = "rbxasset://sounds/swordlunge.wav" }
+local soundNames = { "Ninguno", "Ping", "Clic", "Oof", "Espada" }
+local function playSound(name)
+	local id = soundIds[name]
+	if not id then return end
+	local sound = Instance.new("Sound")
+	sound.SoundId, sound.Volume = id, 1
+	sound.Parent = game:GetService("SoundService")
+	sound:Play()
+	sound.Ended:Once(function() sound:Destroy() end)
+	task.delay(5, function() if sound.Parent then sound:Destroy() end end)
+end
+if HitRemote then
+	table.insert(S.conns, HitRemote.OnClientEvent:Connect(function(hit)
+		if type(hit) ~= "table" then return end
+		if hit.Killed then playSound(cfg.killSound) else playSound(cfg.hitSound) end
+	end))
+end
+
+local streamerTick = 0
+function S.extras()
+	pcall(applyMovement)
+	pcall(applyLighting)
+	pcall(updateEsp)
+	streamerTick += 1
+	if streamerTick % 10 == 1 or not cfg.streamer then pcall(applyStreamer) end
+end
+
+local vs = miscTab:Section({ name = "Visuales", side = "left" })
+vs:Toggle({ name = "ESP", default = cfg.esp, Callback = function(v) cfg.esp = v S.extras() end })
+vs:Toggle({ name = "ESP en Bots", default = cfg.espBots, Callback = function(v) cfg.espBots = v S.extras() end })
+vs:Toggle({ name = "Fullbright", default = cfg.fullbright, Callback = function(v) cfg.fullbright = v S.extras() end })
+vs:Toggle({ name = "Sin Niebla", default = cfg.noFog, Callback = function(v) cfg.noFog = v S.extras() end })
+vs:Toggle({ name = "Modo Streamer", default = cfg.streamer, Callback = function(v) cfg.streamer = v S.extras() end })
+vs:Dropdown({ name = "Sonido al Golpear", items = soundNames, default = soundIds[cfg.hitSound] ~= nil and cfg.hitSound or "Ninguno", Callback = function(v) cfg.hitSound = v playSound(v) end })
+vs:Dropdown({ name = "Sonido al Matar", items = soundNames, default = soundIds[cfg.killSound] ~= nil and cfg.killSound or "Ninguno", Callback = function(v) cfg.killSound = v playSound(v) end })
+vs:Label({ name = "Modo Streamer cambia tu nombre por Eze Hub en tu pantalla." })
+
+local mv = miscTab:Section({ name = "Movimiento", side = "right" })
+mv:Toggle({ name = "Stamina Infinita", default = cfg.infStamina, Callback = function(v) cfg.infStamina = v S.extras() end })
+mv:Toggle({ name = "Saltar sin Espera", default = cfg.noJumpDelay, Callback = function(v) cfg.noJumpDelay = v S.extras() end })
+mv:Toggle({ name = "Deslizar sin Cooldown", default = cfg.noSlideCooldown, Callback = function(v)
+	cfg.noSlideCooldown = v
+	applySlide()
+end })
 local hub = miscTab:Section({ name = "Hub", side = "left" })
 hub:Button({ name = "Cerrar Hub", Callback = function() S.Unload() end })
 hub:Label({ name = "v" .. VERSION .. " - Control Derecho abre y cierra el menú." })
@@ -962,6 +1176,11 @@ function S.Unload()
 	cfg.enabled = false
 	cfg.tracer = ""
 	pcall(refreshTracer)
+	cfg.noSlideCooldown = false
+	pcall(applySlide)
+	cfg.infStamina, cfg.noJumpDelay, cfg.esp, cfg.fullbright, cfg.noFog, cfg.streamer = false, false, false, false, false, false
+	pcall(S.extras)
+	pcall(function() espFolder:Destroy() end)
 	safeMenus()
 	for _, conn in ipairs(S.conns) do conn:Disconnect() end
 	pcall(function() RunService:UnbindFromRenderStep("EzeGWAim") end)
@@ -976,6 +1195,7 @@ task.spawn(function()
 	local tick = 0
 	while alive() do
 		safeRefresh()
+		if S.extras then S.extras() end
 		tick += 1
 		if tick % 10 == 0 then
 			safeOutfit()
