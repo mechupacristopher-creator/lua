@@ -1,4 +1,4 @@
-local VERSION = "1.5.0"
+local VERSION = "1.6.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -14,8 +14,8 @@ local LP = Players.LocalPlayer
 local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/"
 local CFG_FILE = "guildwars_hub_cfg.json"
 
-local cfg = { enabled = false, skins = {}, fx = {},
-	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true }
+local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "",
+	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(data) == "table" then
@@ -47,6 +47,17 @@ end)
 restoreIdentity()
 if not alive() then return end
 local Remotes = RS:WaitForChild("Remotes", 30)
+local function remote(...)
+	for _, name in ipairs({ ... }) do
+		local found = Remotes and Remotes:FindFirstChild(name)
+		if found then return found, name end
+	end
+end
+local ReadMods, ReadName = remote("LireMods", "GetMods")
+local WriteMods, WriteName = remote("EcrireMods", "SetMods")
+local FxRemote = remote("CanalCosmetiques", "Cosmetics")
+local HitRemote = remote("ToucheArme", "Hit")
+local KillRemote = remote("EffetKill", "KillFX")
 local canUnlock = okCrates and getgc and debug.getupvalues and debug.setupvalue and true or false
 
 local function heldModel()
@@ -101,9 +112,136 @@ local function refresh()
 	end
 end
 
+local okGuns, Data, Paid = pcall(function()
+	return require(Weapons:WaitForChild("WeaponData", 30)), require(Weapons:WaitForChild("ArmesPayantes", 30))
+end)
+restoreIdentity()
+local Looks = RS:FindFirstChild("ArmesVisibles")
+local NO_GUN = "Ninguna"
+local gunNames, gunIds = { NO_GUN }, {}
+if okGuns and type(Data) == "table" and type(Paid) == "table" and Looks then
+	local rows = {}
+	for id in pairs(Paid) do
+		local look = Looks:FindFirstChild(tostring(id))
+		if look and look:IsA("Model") and type(Data[id]) == "table" then
+			table.insert(rows, { id = id, name = tostring(Data[id].Name or id) })
+		end
+	end
+	table.sort(rows, function(a, b) return a.name:lower() < b.name:lower() end)
+	for _, row in ipairs(rows) do
+		local name = gunIds[row.name] and (row.name .. " [" .. row.id .. "]") or row.name
+		table.insert(gunNames, name)
+		gunIds[name] = row.id
+	end
+end
+
+local gunLook = { sounds = {} }
+
+local function dropLook()
+	if gunLook.copy then pcall(gunLook.copy.Destroy, gunLook.copy) end
+	for part in pairs(gunLook.hidden or {}) do
+		if part.Parent then part.LocalTransparencyModifier = 0 end
+	end
+	gunLook.copy, gunLook.hidden, gunLook.model, gunLook.id = nil, nil, nil, nil
+end
+
+local function flushSounds(weapon)
+	local okSounds, Sounds = pcall(require, Weapons:FindFirstChild("SonsArmes"))
+	restoreIdentity()
+	if not okSounds or type(Sounds) ~= "table" or type(Sounds.tir) ~= "function" or not debug.getupvalue then return end
+	local state = debug.getupvalue(Sounds.tir, 1)
+	local cache = type(state) == "function" and debug.getupvalue(state, 1)
+	if type(cache) == "table" then
+		for tool, entry in pairs(cache) do
+			if typeof(tool) == "Instance" and tool:IsDescendantOf(LP) or (LP.Character and tool:IsDescendantOf(LP.Character)) then
+				if tool:GetAttribute("Weapon") == weapon and type(entry) == "table" and entry.conteneur then
+					entry.conteneur:Destroy()
+					cache[tool] = nil
+				end
+			end
+		end
+	end
+	local setAside = type(state) == "function" and debug.getupvalue(state, 3)
+	if type(setAside) == "function" then
+		for _, pool in ipairs(debug.getupvalues(setAside)) do
+			if type(pool) == "table" then
+				for _, key in ipairs({ weapon, weapon .. "|r" }) do
+					local list = rawget(pool, key)
+					if type(list) == "table" then
+						for _, entry in ipairs(list) do
+							if type(entry) == "table" and typeof(entry.conteneur) == "Instance" then entry.conteneur:Destroy() end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local function setSounds(real, id)
+	for weapon, saved in pairs(gunLook.sounds) do
+		if weapon ~= real or not id then
+			Data[weapon].Sounds, Data[weapon].SoundsRads = saved.Sounds, saved.SoundsRads
+			gunLook.sounds[weapon] = nil
+			pcall(flushSounds, weapon)
+		end
+	end
+	if not id or not real or real == id or type(Data[real]) ~= "table" or type(Data[id]) ~= "table" or not Data[id].Sounds then return end
+	if gunLook.sounds[real] and Data[real].Sounds == Data[id].Sounds then return end
+	if not gunLook.sounds[real] then
+		gunLook.sounds[real] = { Sounds = Data[real].Sounds, SoundsRads = Data[real].SoundsRads }
+	end
+	Data[real].Sounds = Data[id].Sounds
+	Data[real].SoundsRads = Data[id].SoundsRads or Data[id].Sounds
+	pcall(flushSounds, real)
+end
+
+local function refreshLook()
+	local id = gunIds[cfg.gunLook]
+	local model = heldModel()
+	local char = LP.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	local real = tool and tool:GetAttribute("Weapon")
+	setSounds(real, id)
+	if not id or not model or not real or model.Name == id then
+		if gunLook.copy then dropLook() end
+		return
+	end
+	if gunLook.model == model and gunLook.id == id and gunLook.copy and gunLook.copy.Parent then
+		for part in pairs(gunLook.hidden) do part.LocalTransparencyModifier = 1 end
+		return
+	end
+	dropLook()
+	local copy = Looks[id]:Clone()
+	local root = model.PrimaryPart
+	copy:PivotTo(root.CFrame)
+	local hidden = {}
+	for _, part in ipairs(model:GetDescendants()) do
+		if part:IsA("BasePart") then
+			hidden[part] = true
+			part.LocalTransparencyModifier = 1
+		end
+	end
+	for _, item in ipairs(copy:GetDescendants()) do
+		if item:IsA("JointInstance") or item:IsA("WeldConstraint") or item:IsA("Script") or item:IsA("LocalScript") then item:Destroy() end
+	end
+	for _, part in ipairs(copy:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.Massless = false, false, false, false, true
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0, weld.Part1 = part, root
+			weld.Parent = part
+		end
+	end
+	copy.Name = "EzeLook"
+	copy.Parent = workspace.CurrentCamera
+	gunLook.copy, gunLook.hidden, gunLook.model, gunLook.id = copy, hidden, model, id
+end
+
 local function safeRefresh()
 	if not ready then return end
 	local ok, err = pcall(refresh)
+	if ok and okGuns and Looks then ok, err = pcall(refreshLook) end
 	restoreIdentity()
 	if not ok then S.lastError = tostring(err) end
 end
@@ -131,7 +269,7 @@ end
 local gunMenu
 local getMods, setMods = {}, {}
 function getMods:InvokeServer()
-	local result = Remotes.GetMods:InvokeServer()
+	local result = ReadMods:InvokeServer()
 	if type(result) ~= "table" then return result end
 	local out = {}
 	for weapon, mods in pairs(result) do
@@ -154,7 +292,7 @@ function setMods:InvokeServer(weapon, mods)
 		cfg.skins[weapon] = nil
 	end
 	if not sameMods(send, real) then
-		local result = Remotes.SetMods:InvokeServer(weapon, send)
+		local result = WriteMods:InvokeServer(weapon, send)
 		if type(result) ~= "table" then return result end
 		real = result
 	end
@@ -162,7 +300,7 @@ function setMods:InvokeServer(weapon, mods)
 	task.defer(safeRefresh)
 	return withSkin(weapon, real)
 end
-local gunRemotes = setmetatable({ GetMods = getMods, SetMods = setMods }, { __index = function(_, key) return Remotes[key] end })
+local gunRemotes = setmetatable({ [ReadName or "GetMods"] = getMods, [WriteName or "SetMods"] = setMods }, { __index = function(_, key) return Remotes[key] end })
 
 local function freeForAll(cat, id)
 	local item = Cosmetics.trouver(cat, id)
@@ -213,7 +351,7 @@ function effectRemote:InvokeServer(action, cat, id, ...)
 			return { owned = everything(S.realOwned), equipped = { Sky = LP:GetAttribute("SkyFX") } }
 		end
 	end
-	local result = Remotes.Cosmetics:InvokeServer(action, cat, id, ...)
+	local result = FxRemote:InvokeServer(action, cat, id, ...)
 	if type(result) == "table" and type(result.owned) == "table" then
 		S.realOwned = result.owned
 		result = table.clone(result)
@@ -279,7 +417,7 @@ end
 
 local function unlockMenus()
 	local armory = LP.PlayerGui:FindFirstChild("Armory")
-	local gunScript = armory and armory:FindFirstChild("ArmurerieClient", true)
+	local gunScript = ReadMods and WriteMods and (armory and armory:FindFirstChild("ArmurerieClient", true) or LP.PlayerScripts:FindFirstChild("ArmurerieClient", true))
 	if cfg.enabled and gunScript and S.gunScript ~= gunScript then
 		lockCamos()
 		if swapRemote(gunScript, Remotes, gunRemotes, "ArmurerieClient") > 0 then
@@ -301,9 +439,9 @@ local function unlockMenus()
 		lockCamos()
 	end
 	local fxScript = LP.PlayerScripts:FindFirstChild("GWEffets")
-	if cfg.enabled and fxScript and S.fxScript ~= fxScript then
+	if cfg.enabled and FxRemote and fxScript and S.fxScript ~= fxScript then
 		unswap("GWEffets")
-		if swapRemote(fxScript, Remotes.Cosmetics, effectRemote, "GWEffets") > 0 then S.fxScript = fxScript end
+		if swapRemote(fxScript, FxRemote, effectRemote, "GWEffets") > 0 then S.fxScript = fxScript end
 	elseif not cfg.enabled and S.fxScript then
 		unswap("GWEffets")
 		S.fxScript = nil
@@ -323,13 +461,214 @@ local function safeMenus()
 	if not ok then S.lastError = tostring(err) end
 end
 
-if canUnlock and firesignal then
-	table.insert(S.conns, Remotes.Hit.OnClientEvent:Connect(function(hit)
+if canUnlock and firesignal and HitRemote and KillRemote then
+	table.insert(S.conns, HitRemote.OnClientEvent:Connect(function(hit)
 		local effect = cfg.enabled and cfg.fx.KillFX
 		if effect and type(hit) == "table" and hit.Killed and typeof(hit.HitPos) == "Vector3" then
-			pcall(firesignal, Remotes.KillFX.OnClientEvent, effect, hit.HitPos, LP.UserId)
+			pcall(firesignal, KillRemote.OnClientEvent, effect, hit.HitPos, LP.UserId)
 		end
 	end))
+end
+
+local okOutfits, Outfits = pcall(function() return require(RS:WaitForChild("CatalogueGardeRobe", 30)) end)
+restoreIdentity()
+local NO_OUTFIT = "Ninguna"
+local outfitNames, outfitIds = { NO_OUTFIT }, {}
+if okOutfits and type(Outfits) == "table" and type(Outfits.objets) == "table" and game.GetObjects then
+	local rows = {}
+	for id, item in pairs(Outfits.objets) do
+		if type(item) == "table" and (item.category == "Mods" or item.pack) and not item.bundle and item.name then table.insert(rows, { id = id, name = tostring(item.name) }) end
+	end
+	table.sort(rows, function(a, b) return a.name:lower() < b.name:lower() end)
+	for _, row in ipairs(rows) do
+		local name = outfitIds[row.name] and (row.name .. " [" .. row.id .. "]") or row.name
+		table.insert(outfitNames, name)
+		outfitIds[name] = tostring(row.id)
+	end
+end
+
+local outfitCache, worn = {}, { items = {}, hidden = {} }
+
+local function outfitParts(id)
+	if outfitCache[id] then return outfitCache[id] end
+	local item = Outfits.objets[tonumber(id)]
+	local parts = {}
+	if item then
+		local ids = { item.asset or math.abs(tonumber(id)) }
+		for _, extra in ipairs(type(item.with) == "table" and item.with or {}) do table.insert(ids, extra) end
+		for _, asset in ipairs(ids) do
+			local ok, got = pcall(function() return game:GetObjects("rbxassetid://" .. tostring(asset)) end)
+			if ok and type(got) == "table" and got[1] then
+				local info = type(item.withInfo) == "table" and item.withInfo[asset]
+				table.insert(parts, { object = got[1], scale = info and info.accScale, offset = info and info.accPos })
+			end
+		end
+	end
+	if #parts > 0 then outfitCache[id] = parts end
+	return parts
+end
+
+local looksFound = {}
+
+local function findLook(name)
+	if looksFound[name] then return looksFound[name] end
+	for _, item in ipairs(workspace:GetDescendants()) do
+		if item:IsA("SurfaceAppearance") and item.Name == name and not item:IsDescendantOf(LP.Character or workspace.Terrain) then
+			looksFound[name] = item:Clone()
+			return looksFound[name]
+		end
+	end
+	local saved = RS:FindFirstChild("ApercusSkins")
+	for _, item in ipairs(saved and saved:GetDescendants() or {}) do
+		if item:IsA("SurfaceAppearance") and item.Name == name then
+			looksFound[name] = item:Clone()
+			return looksFound[name]
+		end
+	end
+end
+
+local function meshOf(handle)
+	if handle:IsA("MeshPart") then return handle.MeshId end
+	local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+	return mesh and mesh.MeshId or ""
+end
+
+local function dressSkins(char, item)
+	local skins = {}
+	if type(item.peau) == "table" then table.insert(skins, item.peau) end
+	for _, skin in ipairs(type(item.peaux) == "table" and item.peaux or {}) do table.insert(skins, skin) end
+	local bodyCovered = false
+	for _, skin in ipairs(skins) do
+		local look = skin.sa and findLook(tostring(skin.sa))
+		if look and skin.maillage then
+			for _, acc in ipairs(worn.items) do
+				local handle = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
+				if handle and handle:IsA("MeshPart") and meshOf(handle):match("%d+$") == tostring(skin.maillage) then
+					for _, old in ipairs(handle:GetChildren()) do
+						if old:IsA("SurfaceAppearance") then old:Destroy() end
+					end
+					look:Clone().Parent = handle
+					if skin == item.peau then bodyCovered = true end
+				end
+			end
+		end
+	end
+	if bodyCovered then
+		for _, part in ipairs(char:GetChildren()) do
+			if part:IsA("BasePart") and part.Name ~= "Head" and part.Name ~= "HumanoidRootPart" and not part:HasTag("ModsInvisible") then
+				part:AddTag("ModsInvisible")
+				part.LocalTransparencyModifier = 1
+				table.insert(worn.tagged, part)
+			end
+		end
+	end
+end
+
+local function takeOff()
+	for _, part in ipairs(worn.items) do pcall(part.Destroy, part) end
+	for _, part in ipairs(worn.tagged or {}) do
+		if part.Parent then
+			part:RemoveTag("ModsInvisible")
+			part.LocalTransparencyModifier = 0
+		end
+	end
+	worn.tagged = {}
+	for acc, owner in pairs(worn.removed or {}) do
+		if owner.Parent and not acc.Parent then acc.Parent = owner end
+	end
+	worn.removed = {}
+	for part, transparency in pairs(worn.hidden) do
+		if part.Parent then part.Transparency = transparency end
+	end
+	worn.items, worn.hidden, worn.char, worn.id = {}, {}, nil, nil
+end
+
+local function putOn(char, id)
+	worn.removed = worn.removed or {}
+	local hum, head = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("Head")
+	if not hum or not head then return end
+	local item = Outfits.objets[tonumber(id)]
+	local parts = outfitParts(id)
+	if #parts == 0 then return end
+	for _, acc in ipairs(char:GetChildren()) do
+		local handle = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") and handle:FindFirstChildOfClass("WrapLayer") and not acc:GetAttribute("EzeOutfit") then
+			worn.removed[acc] = char
+			acc.Parent = nil
+		elseif handle and handle:IsA("BasePart") and (item.teteRemplacee or item.tenueComplete) then
+			worn.hidden[handle] = handle.Transparency
+			handle.Transparency = 1
+		end
+	end
+	for _, part in ipairs(parts) do
+		local copy = part.object:Clone()
+		copy:SetAttribute("EzeOutfit", true)
+		if copy:IsA("Accessory") then
+			local handle = copy:FindFirstChild("Handle")
+			if handle and part.scale then
+				local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+				if mesh then mesh.Scale *= part.scale elseif handle:IsA("MeshPart") then handle.Size *= part.scale end
+			end
+			if handle and part.offset then
+				for _, att in ipairs(handle:GetChildren()) do
+					if att:IsA("Attachment") then att.Position -= part.offset end
+				end
+			end
+			if handle then handle.CanCollide, handle.CanQuery, handle.CanTouch, handle.Massless = false, false, false, true end
+			local wrap = handle and handle:FindFirstChildOfClass("WrapLayer")
+			if wrap and wrap.Order < 900 then wrap.Order = 900 + wrap.Order end
+			copy.Parent = char
+			local att = handle and handle:FindFirstChildWhichIsA("Attachment")
+			local target
+			for _, body in ipairs(char:GetChildren()) do
+				if att and body:IsA("BasePart") and body:FindFirstChild(att.Name) then target = body:FindFirstChild(att.Name) break end
+			end
+			if handle and att and target then
+				local weld = Instance.new("Weld")
+				weld.Name = "AccessoryWeld"
+				weld.Part0, weld.Part1 = handle, target.Parent
+				weld.C0, weld.C1 = att.CFrame, target.CFrame
+				weld.Parent = handle
+			elseif handle then
+				local weld = Instance.new("WeldConstraint")
+				handle.CFrame = head.CFrame
+				weld.Part0, weld.Part1 = handle, head
+				weld.Parent = handle
+			end
+		elseif copy:IsA("Decal") then
+			copy.Parent = head
+		else
+			copy:Destroy()
+			copy = nil
+		end
+		if copy then table.insert(worn.items, copy) end
+	end
+	worn.tagged = worn.tagged or {}
+	local dressed, why = pcall(dressSkins, char, item)
+	if not dressed then S.lastError = tostring(why) end
+	worn.char, worn.id = char, id
+end
+
+S.outfitIds = outfitIds
+local function refreshOutfit()
+	local id = outfitIds[cfg.outfit]
+	local char = LP.Character
+	local broken = false
+	for _, part in ipairs(worn.items) do
+		if not part.Parent then broken = true break end
+	end
+	if worn.id == id and worn.char == char and not broken then return end
+	takeOff()
+	if id and char then putOn(char, id) end
+end
+
+local function safeOutfit()
+	if not okOutfits or S.outfitBusy then return end
+	S.outfitBusy = true
+	local ok, err = pcall(refreshOutfit)
+	S.outfitBusy = false
+	restoreIdentity()
+	if not ok then S.lastError = tostring(err) end
 end
 
 local function save()
@@ -450,8 +789,41 @@ local function aimStep(dt)
 	Look.regardSupp = (Look.regardSupp or Vector2.zero) + Vector2.new(yaw, pitch) * step
 end
 
+local gunScript = LP.PlayerScripts:FindFirstChild("ArmesClient", true)
+if okAim and hookmetamethod and getnamecallmethod and getcallingscript and gunScript and not G.EzeGWRayHook then
+	local state = { cfg = function() return G.EzeGW and G.EzeGW.silentPick end }
+	G.EzeGWRayHook = state
+	local old
+	old = hookmetamethod(game, "__namecall", function(self, ...)
+		if getnamecallmethod() == "ViewportPointToRay" and getcallingscript() == gunScript then
+			local pick = state.cfg()
+			if pick then
+				local ok, part = pcall(pick)
+				if ok and part then
+					local ray = old(self, ...)
+					return Ray.new(ray.Origin, (part.Position - ray.Origin).Unit)
+				end
+			end
+		end
+		return old(self, ...)
+	end)
+end
+S.silentPick = function()
+	if not cfg.silentAim or not ready or Look.curseurLibre or LP.Character:GetAttribute("InSafeZone") then return end
+	return pickTarget()
+end
+
 if okAim and type(Look) == "table" and type(Crew.memeEquipe) == "function" and type(Sight.MurEntre) == "function" then
 	RunService:BindToRenderStep("EzeGWAim", Enum.RenderPriority.Camera.Value - 1, function(dt)
+		if okAim and type(Look) == "table" then
+			if cfg.noSpread then
+				Look.HipSpreadMul = 0
+				S.spreadOff = true
+			elseif S.spreadOff then
+				Look.HipSpreadMul = 1
+				S.spreadOff = nil
+			end
+		end
 		local ok, err = pcall(aimStep, dt)
 		if not ok then S.lastError = tostring(err) end
 	end)
@@ -460,12 +832,23 @@ end
 local aimTab = win:Tab({ name = "Aimbot", icon = "lucide:crosshair" })
 local function banner(tab)
 	local sec = tab:Section({ name = "Dedicatoria", side = "left" })
-	for _, row in ipairs({ { "TODO ESTO HECHO PARA DANIEL ROTAR", 24 }, { "LO CREÓ CRISTOPHER PA QUE SE LO DIGAS A TU AMIGO EL MIERDAS PAYO SKIBIDI TOILET", 18 } }) do
+	for _, row in ipairs({ { "TODO ESTO HECHO PARA DANIEL ROTAR", 24 }, { "LO CREÓ CRISTOPHER PA QUE SE LO DIGAS A TU AMIGO EL MIERDAS PAYO SKIBIDI TOILET", 18 }, { "DEJA DE PREGUNTAR POR JUEGOS COPIA DE URBAN RELOAD SEMIL MOTO KAEGBA APURINMOK", 18 } }) do
 		local line = sec:Label({ name = row[1] }).instance
 		line.FontFace = Font.fromEnum(Enum.Font.GothamBlack)
 		line.TextSize = row[2]
 		line.TextColor3 = Color3.new(1, 1, 1)
 	end
+	local holder = sec:Label({ name = " " }).instance
+	task.spawn(pcall, function()
+		local file = "guildwars_banner.png"
+		if not (isfile and isfile(file)) then writefile(file, game:HttpGet(REPO .. "GW/banner.png")) end
+		local image = Instance.new("ImageLabel")
+		image.BackgroundTransparency = 1
+		image.Size = UDim2.fromOffset(200, 207)
+		image.ScaleType = Enum.ScaleType.Fit
+		image.Image = getcustomasset(file)
+		image.Parent = holder
+	end)
 end
 banner(aimTab)
 
@@ -475,6 +858,8 @@ ab:Toggle({ name = "Aimbot", default = cfg.aim, Callback = setCfg("aim") })
 ab:Toggle({ name = "Apuntar a Jugadores", default = cfg.aimPlayers, Callback = setCfg("aimPlayers") })
 ab:Toggle({ name = "Apuntar a Bots", default = cfg.aimBots, Callback = setCfg("aimBots") })
 ab:Dropdown({ name = "Tecla de Apuntado", items = { "Clic Derecho", "Clic Izquierdo", "Siempre" }, default = cfg.aimKey, Callback = setCfg("aimKey") })
+ab:Toggle({ name = "Silent Aim", default = cfg.silentAim, Callback = setCfg("silentAim") })
+ab:Toggle({ name = "Sin Dispersión", default = cfg.noSpread, Callback = setCfg("noSpread") })
 ab:Dropdown({ name = "Parte del Cuerpo", items = { "Cabeza", "Torso" }, default = cfg.aimPart, Callback = setCfg("aimPart") })
 local at = aimTab:Section({ name = "Ajustes", side = "right" })
 at:Slider({ name = "Radio del FOV", min = 20, max = 500, default = cfg.aimFov, decimals = 0, Callback = setCfg("aimFov") })
@@ -498,6 +883,20 @@ if not ready or not canUnlock then
 	sk:Label({ name = "El juego cambió sus archivos de skins o tu executor no es compatible, así que esto está apagado." })
 end
 
+local ps = skinTab:Section({ name = "Skin de Personaje", side = "left" })
+ps:Dropdown({ name = "Skin de Personaje", items = outfitNames, default = outfitIds[cfg.outfit] and cfg.outfit or NO_OUTFIT, NoSave = true, Callback = function(v)
+	cfg.outfit = outfitIds[v] and v or ""
+	task.spawn(safeOutfit)
+end })
+ps:Label({ name = "Te pone cualquier skin de pago o de admin. Solo la ves tú. Algunas salen sin su brillo, porque el juego guarda esas texturas en su servidor." })
+
+local gs = skinTab:Section({ name = "Armas de Pago", side = "right" })
+gs:Dropdown({ name = "Aspecto del Arma", items = gunNames, default = gunIds[cfg.gunLook] and cfg.gunLook or NO_GUN, NoSave = true, Callback = function(v)
+	cfg.gunLook = gunIds[v] and v or ""
+	safeRefresh()
+end })
+gs:Label({ name = "Tu arma se ve y suena como el arma de pago que elijas. Solo lo ves y lo oyes tú. El daño, la munición y el retroceso siguen siendo los de tu arma." })
+
 local rs = skinTab:Section({ name = "Restablecer", side = "right" })
 rs:Button({ name = "Restablecer Todo", Callback = function()
 	eachMenuList(function(list, weapon)
@@ -518,6 +917,9 @@ hub:Button({ name = "Cerrar Hub", Callback = function() S.Unload() end })
 hub:Label({ name = "v" .. VERSION .. " - Control Derecho abre y cierra el menú." })
 
 function S.Unload()
+	pcall(takeOff)
+	pcall(dropLook)
+	pcall(setSounds, nil, nil)
 	save()
 	if G.EzeGW == S then G.EzeGW = nil end
 	cfg = table.clone(cfg)
@@ -525,6 +927,7 @@ function S.Unload()
 	safeMenus()
 	for _, conn in ipairs(S.conns) do conn:Disconnect() end
 	pcall(function() RunService:UnbindFromRenderStep("EzeGWAim") end)
+	if S.spreadOff and okAim then Look.HipSpreadMul = 1 end
 	if fovCircle then pcall(function() fovCircle:Remove() end) end
 	for model in pairs(table.clone(S.painted)) do pcall(restore, model) end
 	restoreIdentity()
@@ -537,6 +940,7 @@ task.spawn(function()
 		safeRefresh()
 		tick += 1
 		if tick % 10 == 0 then
+			safeOutfit()
 			safeMenus()
 			save()
 		end
