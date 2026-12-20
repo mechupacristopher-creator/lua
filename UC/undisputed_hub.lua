@@ -1,4 +1,4 @@
-local VERSION = "1.1.1"
+local VERSION = "1.1.2"
 local LOADER = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/loader.lua"
 
 local G = getgenv()
@@ -97,10 +97,29 @@ local function folderOf(model)
 	end
 	return id and PV:FindFirstChild(tostring(id))
 end
+local lastNear
+local function nearestFighter()
+	local me = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if not me then return nil end
+	local function dist(m)
+		local r = m and m.Parent and m:FindFirstChild("HumanoidRootPart")
+		return r and (r.Position - me.Position).Magnitude or math.huge
+	end
+	if lastNear and dist(lastNear) <= cfg.range + 4 and folderOf(lastNear) then return lastNear end
+	local best, bd = nil, cfg.range
+	for _, m in ipairs(workspace:GetChildren()) do
+		if m ~= LP.Character and m:IsA("Model") and (m:GetAttribute("BotID") or m:GetAttribute("ID") or Players:GetPlayerFromCharacter(m)) then
+			local d = dist(m)
+			if d < bd and folderOf(m) then best, bd = m, d end
+		end
+	end
+	lastNear = best
+	return best
+end
 local function opponent()
 	local v = myVals()
 	local o = v and v:FindFirstChild("Opponent")
-	return o and o.Value
+	return (o and o.Value) or nearestFighter()
 end
 local function grappling(v) return v and v.IsGrappling.Value end
 local function dominant(v) return v and v.IsGrappling:FindFirstChild("Dominant") and v.IsGrappling.Dominant.Value end
