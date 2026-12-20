@@ -1,4 +1,4 @@
-local VERSION = "1.8.1"
+local VERSION = "1.8.2"
 
 local G = getgenv()
 local TOKEN = {}
@@ -15,7 +15,7 @@ local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/ma
 local CFG_FILE = "guildwars_hub_cfg.json"
 
 local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
-	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, esp = false, espBots = true, fullbright = false, noFog = false, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
+	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, esp = false, espBots = true, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(data) == "table" then
@@ -963,30 +963,6 @@ local function applySlide()
 	end
 end
 applySlide()
-local Lighting = game:GetService("Lighting")
-local lightOld, fogOld = nil, nil
-
-local function applyLighting()
-	if cfg.fullbright then
-		lightOld = lightOld or { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient }
-		Lighting.Brightness, Lighting.ClockTime, Lighting.GlobalShadows = 2, 14, false
-		Lighting.Ambient, Lighting.OutdoorAmbient = Color3.fromRGB(150, 150, 150), Color3.fromRGB(150, 150, 150)
-	elseif lightOld then
-		for key, value in pairs(lightOld) do Lighting[key] = value end
-		lightOld = nil
-	end
-	local air = Lighting:FindFirstChildOfClass("Atmosphere")
-	if cfg.noFog then
-		fogOld = fogOld or { FogEnd = Lighting.FogEnd, FogStart = Lighting.FogStart, air = air, Density = air and air.Density, Haze = air and air.Haze }
-		Lighting.FogEnd, Lighting.FogStart = 1e9, 1e9
-		if air then air.Density, air.Haze = 0, 0 end
-	elseif fogOld then
-		Lighting.FogEnd, Lighting.FogStart = fogOld.FogEnd, fogOld.FogStart
-		if fogOld.air and fogOld.air.Parent then fogOld.air.Density, fogOld.air.Haze = fogOld.Density, fogOld.Haze end
-		fogOld = nil
-	end
-end
-
 local jumpRules, jumpOld
 local function findJumpRules()
 	if jumpRules ~= nil then return jumpRules end
@@ -1087,10 +1063,29 @@ local function updateEsp()
 	end
 end
 
-local nameSaved = {}
+local nameSaved, nameConns = {}, {}
+local function hideName(label)
+	if not (label:IsA("TextLabel") or label:IsA("TextButton")) then return end
+	for _, name in ipairs({ LP.Name, LP.DisplayName }) do
+		if label.Text:find(name, 1, true) then
+			if nameSaved[label] == nil then nameSaved[label] = label.Text end
+			label.Text = label.Text:gsub(name:gsub("%p", "%%%0"), "Eze Hub")
+		end
+	end
+end
+
+local function watchLabel(label)
+	if not (label:IsA("TextLabel") or label:IsA("TextButton")) then return end
+	hideName(label)
+	table.insert(nameConns, label:GetPropertyChangedSignal("Text"):Connect(function() hideName(label) end))
+end
+
 local function applyStreamer()
-	local names = { LP.Name, LP.DisplayName }
 	if cfg.streamer then
+		if #nameConns == 0 then
+			for _, label in ipairs(LP.PlayerGui:GetDescendants()) do watchLabel(label) end
+			table.insert(nameConns, LP.PlayerGui.DescendantAdded:Connect(watchLabel))
+		end
 		local char = LP.Character
 		for _, gui in ipairs(char and char:GetDescendants() or {}) do
 			if gui:IsA("BillboardGui") and gui.Enabled then
@@ -1098,17 +1093,9 @@ local function applyStreamer()
 				gui.Enabled = false
 			end
 		end
-		for _, label in ipairs(LP.PlayerGui:GetDescendants()) do
-			if label:IsA("TextLabel") or label:IsA("TextButton") then
-				for _, name in ipairs(names) do
-					if label.Text:find(name, 1, true) then
-						if nameSaved[label] == nil then nameSaved[label] = label.Text end
-						label.Text = label.Text:gsub(name:gsub("%p", "%%%0"), "Eze Hub")
-					end
-				end
-			end
-		end
-	else
+	elseif #nameConns > 0 or next(nameSaved) then
+		for _, conn in ipairs(nameConns) do conn:Disconnect() end
+		table.clear(nameConns)
 		for item, old in pairs(nameSaved) do
 			if item.Parent then
 				if old == true then item.Enabled = true else item.Text = old end
@@ -1137,20 +1124,15 @@ if HitRemote then
 	end))
 end
 
-local streamerTick = 0
 function S.extras()
 	pcall(applyMovement)
-	pcall(applyLighting)
 	pcall(updateEsp)
-	streamerTick += 1
-	if streamerTick % 10 == 1 or not cfg.streamer then pcall(applyStreamer) end
+	pcall(applyStreamer)
 end
 
 local vs = miscTab:Section({ name = "Visuales", side = "left" })
 vs:Toggle({ name = "ESP", default = cfg.esp, Callback = function(v) cfg.esp = v S.extras() end })
 vs:Toggle({ name = "ESP en Bots", default = cfg.espBots, Callback = function(v) cfg.espBots = v S.extras() end })
-vs:Toggle({ name = "Fullbright", default = cfg.fullbright, Callback = function(v) cfg.fullbright = v S.extras() end })
-vs:Toggle({ name = "Sin Niebla", default = cfg.noFog, Callback = function(v) cfg.noFog = v S.extras() end })
 vs:Toggle({ name = "Modo Streamer", default = cfg.streamer, Callback = function(v) cfg.streamer = v S.extras() end })
 vs:Dropdown({ name = "Sonido al Golpear", items = soundNames, default = soundIds[cfg.hitSound] ~= nil and cfg.hitSound or "Ninguno", Callback = function(v) cfg.hitSound = v playSound(v) end })
 vs:Dropdown({ name = "Sonido al Matar", items = soundNames, default = soundIds[cfg.killSound] ~= nil and cfg.killSound or "Ninguno", Callback = function(v) cfg.killSound = v playSound(v) end })
@@ -1179,7 +1161,7 @@ function S.Unload()
 	pcall(refreshTracer)
 	cfg.noSlideCooldown = false
 	pcall(applySlide)
-	cfg.infStamina, cfg.noJumpDelay, cfg.esp, cfg.fullbright, cfg.noFog, cfg.streamer = false, false, false, false, false, false
+	cfg.infStamina, cfg.noJumpDelay, cfg.esp, cfg.streamer = false, false, false, false
 	pcall(S.extras)
 	pcall(function() espFolder:Destroy() end)
 	safeMenus()
