@@ -790,25 +790,22 @@ local function aimStep(dt)
 end
 
 local gunScript = LP.PlayerScripts:FindFirstChild("ArmesClient", true)
-if okAim and hookmetamethod and getnamecallmethod and getcallingscript and gunScript and not G.EzeGWRayHook then
-	local state = { cfg = function() return G.EzeGW and G.EzeGW.silentPick end }
-	G.EzeGWRayHook = state
+if okAim and hookmetamethod and getnamecallmethod and getcallingscript and gunScript and not G.EzeGWAimRay then
+	G.EzeGWAimRay = true
 	local old
 	old = hookmetamethod(game, "__namecall", function(self, ...)
-		if getnamecallmethod() == "ViewportPointToRay" and getcallingscript() == gunScript then
-			local pick = state.cfg()
-			if pick then
-				local ok, part = pcall(pick)
-				if ok and part then
-					local ray = old(self, ...)
-					return Ray.new(ray.Origin, (part.Position - ray.Origin).Unit)
-				end
-			end
+		if getnamecallmethod() ~= "ViewportPointToRay" or getcallingscript() ~= gunScript then return old(self, ...) end
+		local ray = old(self, ...)
+		local hub = G.EzeGW
+		local pick = hub and hub.aimRay
+		if pick then
+			local ok, part = pcall(pick)
+			if ok and typeof(part) == "Instance" then return Ray.new(ray.Origin, (part.Position - ray.Origin).Unit) end
 		end
-		return old(self, ...)
+		return ray
 	end)
 end
-S.silentPick = function()
+S.aimRay = function()
 	if not cfg.silentAim or not ready or Look.curseurLibre or LP.Character:GetAttribute("InSafeZone") then return end
 	return pickTarget()
 end
