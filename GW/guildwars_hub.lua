@@ -14,7 +14,7 @@ local LP = Players.LocalPlayer
 local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/"
 local CFG_FILE = "guildwars_hub_cfg.json"
 
-local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "",
+local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
 	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
@@ -238,8 +238,37 @@ local function refreshLook()
 	gunLook.copy, gunLook.hidden, gunLook.model, gunLook.id = copy, hidden, model, id
 end
 
+local tracerNames = { NO_GUN, "Foudre", "Galaxie", "Mafia", "Fusee", "Enfer", "Os", "Horreur", "Momie", "Glace", "Noel", "AWPNoel", "PainEpice", "Paintball", "Radiation", "Bleu", "Top10" }
+local tracerOld = {}
+
+local function refreshTracer()
+	local want = cfg.tracer ~= "" and cfg.tracer ~= NO_GUN and cfg.tracer .. "Arme" or nil
+	local tools = {}
+	for _, bag in ipairs({ LP.Character, LP:FindFirstChildOfClass("Backpack") }) do
+		for _, tool in ipairs(bag and bag:GetChildren() or {}) do
+			if tool:IsA("Tool") and tool:GetAttribute("Weapon") then tools[tool] = true end
+		end
+	end
+	for tool, old in pairs(tracerOld) do
+		if not tool.Parent then
+			tracerOld[tool] = nil
+		elseif not want or not tools[tool] then
+			tool:SetAttribute("TracerArme", old ~= false and old or nil)
+			tracerOld[tool] = nil
+		end
+	end
+	if not want then return end
+	for tool in pairs(tools) do
+		if tool:GetAttribute("TracerArme") ~= want then
+			if tracerOld[tool] == nil then tracerOld[tool] = tool:GetAttribute("TracerArme") or false end
+			tool:SetAttribute("TracerArme", want)
+		end
+	end
+end
+
 local function safeRefresh()
 	if not ready then return end
+	pcall(refreshTracer)
 	local ok, err = pcall(refresh)
 	if ok and okGuns and Looks then ok, err = pcall(refreshLook) end
 	restoreIdentity()
@@ -835,7 +864,7 @@ local function banner(tab)
 		line.TextSize = row[2]
 		line.TextColor3 = Color3.new(1, 1, 1)
 	end
-	for _, pic in ipairs({ { "banner", 207 }, { "banner2", 200 }, { "banner3", 149 } }) do
+	for _, pic in ipairs({ { "banner", 207 }, { "banner2", 200 }, { "banner3", 149 }, { "banner4", 135 } }) do
 		local holder = sec:Label({ name = " " }).instance
 		task.spawn(pcall, function()
 			local file = "guildwars_" .. pic[1] .. ".png"
@@ -894,6 +923,10 @@ gs:Dropdown({ name = "Aspecto del Arma", items = gunNames, default = gunIds[cfg.
 	cfg.gunLook = gunIds[v] and v or ""
 	safeRefresh()
 end })
+gs:Dropdown({ name = "Trazadora de Pago", items = tracerNames, default = table.find(tracerNames, cfg.tracer) and cfg.tracer or NO_GUN, NoSave = true, Callback = function(v)
+	cfg.tracer = v == NO_GUN and "" or v
+	safeRefresh()
+end })
 gs:Label({ name = "Tu arma se ve y suena como el arma de pago que elijas. Solo lo ves y lo oyes tú. El daño, la munición y el retroceso siguen siendo los de tu arma." })
 
 local rs = skinTab:Section({ name = "Restablecer", side = "right" })
@@ -923,6 +956,8 @@ function S.Unload()
 	if G.EzeGW == S then G.EzeGW = nil end
 	cfg = table.clone(cfg)
 	cfg.enabled = false
+	cfg.tracer = ""
+	pcall(refreshTracer)
 	safeMenus()
 	for _, conn in ipairs(S.conns) do conn:Disconnect() end
 	pcall(function() RunService:UnbindFromRenderStep("EzeGWAim") end)
