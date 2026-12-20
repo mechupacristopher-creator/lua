@@ -119,6 +119,11 @@ local function fixCastle(pos, uci)
 	return CM.PieceType(pos.Board[sq] or 0) == CM.KING and to or uci
 end
 
+local function label(class)
+	local st = Style and Style.Classifications and Style.Classifications[class]
+	return st and st.Label or tostring(class)
+end
+
 local function sanOf(pos, uci)
 	local m = findMove(pos, uci)
 	local ok, san = pcall(Notation.ToSan, pos, m)
@@ -806,7 +811,7 @@ local function recordQuality(g, ply)
 	local mine = side == R.PlayerColor
 	S.quality[ply] = { class = class, to = CM.ParseUci(move.Uci).To, mine = mine, san = move.San or move.Uci, acc = Review.MoveAccuracy(winBefore, winAfter) }
 	local via = mine and S.chosenBy[fenBefore]
-	table.insert(S.log, 1, (mine and "You" or "Opponent") .. ": " .. tostring(move.San or move.Uci) .. " - " .. class
+	table.insert(S.log, 1, (mine and "You" or "Opponent") .. ": " .. tostring(move.San or move.Uci) .. " - " .. label(class)
 		.. (class ~= "Best" and class ~= "Book" and class ~= "Forced" and bestLine.uci ~= move.Uci and (" (best " .. sanOf(before, bestLine.uci) .. ")") or "")
 		.. (via and (" [" .. via .. "]") or ""))
 	while #S.log > 8 do table.remove(S.log) end
@@ -892,7 +897,7 @@ local function step()
 			S.status = string.format("%s depth %s: %s%s %s", info.src, tostring(info.depth), sanOf(pos, info.best.uci), flair, fmtScore(info.best, pos))
 			if myTurn and flair ~= "" and S.alertFen ~= fen then
 				S.alertFen = fen
-				notify(cls .. " move available: " .. sanOf(pos, info.best.uci) .. flair)
+				notify(label(cls) .. " move available: " .. sanOf(pos, info.best.uci) .. flair)
 			end
 			if wantView and cfg.showBest then drawMarks(g, info) end
 		elseif bookUci then
@@ -970,7 +975,7 @@ local se = engineTab:Section({ name = "Best Moves", side = "left" })
 toggle(se, "Show Best Moves", "showBest")
 slider(se, "Moves Shown", "candidates", 1, 5)
 toggle(se, "Only On My Turn", "onlyMyTurn")
-se:Label({ name = "Draws arrows for the top moves with the game's own quality badges. The star is the best move, !! is brilliant." })
+se:Label({ name = "Draws arrows for the top moves with the game's own quality badges. The star is the best move, !! is Genius and ! is Skilled." })
 local sk = engineTab:Section({ name = "Thinking", side = "right" })
 toggle(sk, "Engine Council", "council")
 toggle(sk, "Stockfish On This PC", "pcStockfish")
@@ -1040,7 +1045,7 @@ local function summary()
 	local function line(t)
 		local parts = {}
 		for _, c in ipairs(Review.CLASSIFICATIONS) do
-			if t[c] then table.insert(parts, t[c] .. " " .. c) end
+			if t[c] then table.insert(parts, t[c] .. " " .. label(c)) end
 		end
 		return #parts > 0 and table.concat(parts, ", ") or "-"
 	end
