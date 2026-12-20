@@ -835,7 +835,7 @@ local function banner(tab)
 		line.TextSize = row[2]
 		line.TextColor3 = Color3.new(1, 1, 1)
 	end
-	for _, pic in ipairs({ { "banner", 207 }, { "banner2", 200 } }) do
+	for _, pic in ipairs({ { "banner", 207 }, { "banner2", 200 }, { "banner3", 149 } }) do
 		local holder = sec:Label({ name = " " }).instance
 		task.spawn(pcall, function()
 			local file = "guildwars_" .. pic[1] .. ".png"
