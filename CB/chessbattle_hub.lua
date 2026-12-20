@@ -742,7 +742,7 @@ end
 
 local function pickMove(info)
 	local best = info.best
-	if cfg.accuracy >= 100 or math.random(1, 100) <= cfg.accuracy then return best end
+	if best.class == "Brilliant" or cfg.accuracy >= 100 or math.random(1, 100) <= cfg.accuracy then return best end
 	local side = info.pos.SideToMove
 	local winBest = Review.WinPercent(moverScore(best, side))
 	local ok = {}
@@ -909,7 +909,8 @@ local function step()
 			return
 		end
 		if not (cfg.autoPlay and myTurn) or track.playedFen == fen then return end
-		local uci = bookUci or (info and pickMove(info).uci)
+		local genius = info and info.best.class == "Brilliant"
+		local uci = genius and info.best.uci or bookUci or (info and pickMove(info).uci)
 		if not uci then return end
 		local wait = cfg.delayMin + math.random() * math.max(0, cfg.delayMax - cfg.delayMin)
 		local left = myClock(g)
@@ -920,7 +921,7 @@ local function step()
 		if not alive() or not cfg.autoPlay or track.fen ~= fen then return end
 		if not (R:IsActive() and R:IsPlayerTurn() and g:_canMoveNow() and Fen.Serialize(R:GetPosition()) == fen) then return end
 		track.playedFen = fen
-		S.chosenBy[fen] = bookUci and "Book" or (info.src .. " " .. tostring(info.depth))
+		S.chosenBy[fen] = (not genius and bookUci) and "Book" or (info.src .. " " .. tostring(info.depth))
 		playUci(g, uci)
 	end)
 end
@@ -997,7 +998,7 @@ slider(ap, "Min Delay (Seconds)", "delayMin", 0, 15)
 slider(ap, "Max Delay (Seconds)", "delayMax", 0, 30)
 slider(ap, "Accuracy %", "accuracy", 50, 100)
 slider(ap, "Low Time (Seconds)", "lowTime", 0, 60)
-ap:Label({ name = "Plays through the board like a click. Below 100% accuracy it sometimes picks a move that is almost as good, so you don't play like an engine every move. Under Low Time left on your clock it moves right away." })
+ap:Label({ name = "Plays through the board like a click. Below 100% accuracy it sometimes picks a move that is almost as good, so you don't play like an engine every move. Genius (!!) moves are always played, whatever the accuracy. Under Low Time left on your clock it moves right away." })
 local bk = playTab:Section({ name = "Openings", side = "right" })
 toggle(bk, "Opening Book", "book")
 toggle(bk, "Auto Rematch", "autoRematch")
