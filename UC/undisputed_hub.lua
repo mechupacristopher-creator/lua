@@ -1,4 +1,4 @@
-local VERSION = "1.1.0"
+local VERSION = "1.1.1"
 local LOADER = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/loader.lua"
 
 local G = getgenv()
@@ -28,7 +28,7 @@ if not Framework or not Shared then
 end
 local PV = Framework:WaitForChild("PlayerValues")
 local Remote = Framework:WaitForChild("RemoteEvents"):WaitForChild(LP.UserId .. "MainFrame", 30)
-local SubRemote = Framework.RemoteEvents:WaitForChild("UpdateSubmissionPosition", 30)
+local function subRemote() return Framework.RemoteEvents:FindFirstChild("UpdateSubmissionPosition") end
 local Moves = req(Shared:WaitForChild("AnimationsUndisputed"))
 if not Remote or not Moves then
 	warn("[Eze Hub] Undisputed Combat fight remote not found")
@@ -373,7 +373,7 @@ local function runMinigame()
 	end
 	if want ~= miniState then
 		miniState = want
-		pcall(function() SubRemote:FireServer(mine, want) end)
+		pcall(function() subRemote():FireServer(mine, want) end)
 	end
 end
 
