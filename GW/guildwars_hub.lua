@@ -1,4 +1,4 @@
-local VERSION = "1.8.0"
+local VERSION = "1.8.1"
 
 local G = getgenv()
 local TOKEN = {}
@@ -14,7 +14,7 @@ local LP = Players.LocalPlayer
 local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/"
 local CFG_FILE = "guildwars_hub_cfg.json"
 
-local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "", car = {},
+local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
 	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, esp = false, espBots = true, fullbright = false, noFog = false, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
@@ -934,244 +934,6 @@ gs:Dropdown({ name = "Trazadora de Pago", items = tracerNames, default = table.f
 end })
 gs:Label({ name = "Tu arma se ve y suena como el arma de pago que elijas. Solo lo ves y lo oyes tú. El daño, la munición y el retroceso siguen siendo los de tu arma." })
 
-local okGarage, Garage = pcall(function() return require(RS:WaitForChild("GarageShared", 10)) end)
-restoreIdentity()
-local carParts = { { "Paint", "Pintura y Vinilo" }, { "RimColor", "Color de Llantas" }, { "Tint", "Vidrios" }, { "Headlights", "Faros" }, { "Neon", "Neón" } }
-local carLists, carIds = {}, {}
-if okGarage and type(Garage) == "table" and type(Garage.ITEMS) == "table" and type(Garage.Apply) == "function" then
-	for _, part in ipairs(carParts) do
-		local rows = {}
-		for id, item in pairs(Garage.ITEMS) do
-			if type(item) == "table" and item.Category == part[1] and not item.Stock then table.insert(rows, { id = id, name = tostring(item.Name or id), order = item.Order or 0 }) end
-		end
-		table.sort(rows, function(a, b) if a.order ~= b.order then return a.order < b.order end return a.name < b.name end)
-		local names, ids = { NO_GUN }, {}
-		for _, row in ipairs(rows) do
-			local name = ids[row.name] and (row.name .. " [" .. row.id .. "]") or row.name
-			table.insert(names, name)
-			ids[name] = row.id
-		end
-		carLists[part[1]], carIds[part[1]] = names, ids
-	end
-end
-
-local carState = {}
-local okCatalog, Catalog = pcall(function() return require(RS:WaitForChild("CatalogueVoitures", 10)) end)
-local okIcons, Icons = pcall(function() return require(RS.Weapons:WaitForChild("ApercuObjets", 10)) end)
-restoreIdentity()
-local previews = RS:FindFirstChild("VoituresApercu")
-local modelNames, modelIds = { NO_GUN }, {}
-for _, preview in ipairs(previews and previews:GetChildren() or {}) do
-	if preview:FindFirstChild("PackBody") and preview:FindFirstChild("RacineVoiture") then
-		local info = okCatalog and type(Catalog.info) == "function" and select(2, pcall(Catalog.info, preview.Name))
-		local name = type(info) == "table" and info.Name or preview.Name
-		if modelIds[name] then name = name .. " (" .. preview.Name .. ")" end
-		modelIds[name] = preview.Name
-		table.insert(modelNames, name)
-	end
-end
-table.sort(modelNames, function(a, b) if a == NO_GUN or b == NO_GUN then return a == NO_GUN end return a < b end)
-local function myCar()
-	local folder = workspace:FindFirstChild("Vehicles")
-	for _, car in ipairs(folder and folder:GetChildren() or {}) do
-		if car:GetAttribute("OwnerId") == LP.UserId and car:FindFirstChild("RacineVoiture") then return car end
-	end
-end
-
-local carSaved = {}
-
-local function keep(item, key, value)
-	carSaved[item] = carSaved[item] or {}
-	if carSaved[item][key] == nil then carSaved[item][key] = item[key] end
-	item[key] = value
-end
-
-local function undoCar()
-	for item, props in pairs(carSaved) do
-		if item.Parent or props.Parent ~= nil then
-			for key, value in pairs(props) do pcall(function() item[key] = value end) end
-		end
-	end
-	table.clear(carSaved)
-	if carState.glow then carState.glow:Destroy() carState.glow = nil end
-	carState.body = nil
-	for _, old in ipairs(workspace:GetChildren()) do
-		if old.Name == "EzeCarBody" then old:Destroy() end
-	end
-	RunService:UnbindFromRenderStep("EzeGWCar")
-end
-
-local function swapBody(car, id)
-	local preview = previews and previews:FindFirstChild(id)
-	local root = car:FindFirstChild("RacineVoiture")
-	local own = car:FindFirstChild("PackBody")
-	if not preview or not root or not own then return end
-	local body = preview.PackBody:Clone()
-	local offset = preview.RacineVoiture.CFrame:ToObjectSpace(preview.PackBody:GetPivot())
-	local spinning = {}
-	for _, part in ipairs(body:GetDescendants()) do
-		if part:IsA("BasePart") then
-			for _, wheel in ipairs(preview:GetChildren()) do
-				local hub = wheel.Name:find("^Voiture_Wheel") and wheel:FindFirstChild("Wheel")
-				local real = hub and car:FindFirstChild(wheel.Name)
-				real = real and real:FindFirstChild("Wheel")
-				if real and (hub.Position - part.Position).Magnitude < 1.5 then
-					table.insert(spinning, { part = part, real = real, offset = hub.CFrame:ToObjectSpace(part.CFrame) })
-					break
-				end
-			end
-		end
-	end
-	for _, part in ipairs(body:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.Anchored, part.CanCollide, part.CanQuery, part.CanTouch, part.Massless = true, false, false, false, true
-		elseif part:IsA("Script") or part:IsA("LocalScript") then
-			part:Destroy()
-		end
-	end
-	for _, part in ipairs(own:GetDescendants()) do
-		if part:IsA("BasePart") then keep(part, "LocalTransparencyModifier", 1) end
-	end
-	body.Name = "EzeCarBody"
-	body:PivotTo(root.CFrame * offset)
-	body.Parent = workspace
-	carState.body = body
-	RunService:BindToRenderStep("EzeGWCar", Enum.RenderPriority.Last.Value, function()
-		if root.Parent and body.Parent then
-			body:PivotTo(root.CFrame * offset)
-			for _, item in ipairs(spinning) do
-				if item.real.Parent then item.part.CFrame = item.real.CFrame * item.offset end
-			end
-		end
-	end)
-	return body
-end
-
-local iconSaved = {}
-local function carTool()
-	for _, holder in ipairs({ LP.Character, LP:FindFirstChildOfClass("Backpack") }) do
-		for _, tool in ipairs(holder and holder:GetChildren() or {}) do
-			if tool:IsA("Tool") and tool:GetAttribute("Vehicle") then return tool end
-		end
-	end
-end
-
-local function applyCarIcon()
-	local id = type(cfg.car) == "table" and modelIds[cfg.car.Model or ""]
-	local tool = id and okIcons and carTool()
-	if not tool then
-		for label, old in pairs(iconSaved) do
-			if label.Parent and label.Image == old.new then label.Image = old.image end
-		end
-		table.clear(iconSaved)
-		return
-	end
-	local fake = Instance.new("Folder")
-	fake:SetAttribute("Vehicle", id)
-	local mine, new = Icons.iconeDe(tool), Icons.iconeDe(fake)
-	fake:Destroy()
-	if not mine or not new or mine == new then return end
-	for _, label in ipairs(LP.PlayerGui:GetDescendants()) do
-		if (label:IsA("ImageLabel") or label:IsA("ImageButton")) and label.Image == mine then
-			iconSaved[label] = { image = mine, new = new }
-			label.Image = new
-		end
-	end
-end
-S.carIcon = function() pcall(applyCarIcon) restoreIdentity() end
-
-local function carKind(part)
-	local name, class = part.Name, part:GetAttribute("GCls")
-	if name == "Carrosserie" or name == "PorteCarrosserie" or name == "Caisse" or class == "paint" then return "body" end
-	if name:find("^Livree") then return "livery" end
-	if class == "rim" then return "rim" end
-	if class == "glass" or name:find("^Vitre") or name == "PorteVitre" then return "glass" end
-	if class == "light" or name:find("Phare") then return "light" end
-end
-
-local function paintCar(car, look)
-	local paint, rim, tint, lights, neon = Garage.ITEMS[look.Paint or ""], Garage.ITEMS[look.RimColor or ""], Garage.ITEMS[look.Tint or ""], Garage.ITEMS[look.Headlights or ""], Garage.ITEMS[look.Neon or ""]
-	for _, part in ipairs(car:GetDescendants()) do
-		if part:IsA("BasePart") then
-			local kind = carKind(part)
-			if kind == "body" and paint then
-				local skin = part:FindFirstChildOfClass("SurfaceAppearance")
-				if skin then keep(skin, "Parent", nil) end
-				keep(part, "Color", paint.Color or part.Color)
-				keep(part, "Material", paint.Material or Enum.Material.SmoothPlastic)
-				if part:IsA("MeshPart") then keep(part, "TextureID", paint.Texture or "") end
-			elseif kind == "livery" and paint then
-				keep(part, "LocalTransparencyModifier", 1)
-			elseif kind == "rim" and rim then
-				keep(part, "Color", rim.Color or part.Color)
-				keep(part, "Material", rim.Material or part.Material)
-			elseif kind == "glass" and tint then
-				keep(part, "Color", Color3.new(0, 0, 0))
-				keep(part, "Transparency", math.clamp(tint.Transparency or 0.5, 0, 0.95))
-			elseif kind == "light" and lights then
-				keep(part, "Color", lights.Color or part.Color)
-				keep(part, "Material", Enum.Material.Neon)
-			end
-		end
-	end
-	local root = car:FindFirstChild("RacineVoiture")
-	if neon and root and root:IsA("BasePart") then
-		local glow = Instance.new("PointLight")
-		glow.Color, glow.Range, glow.Brightness = neon.Color or Color3.new(1, 1, 1), 14, 3
-		glow.Parent = root
-		carState.glow = glow
-	end
-end
-
-local function refreshCar(force)
-	if not okGarage or type(cfg.car) ~= "table" then return end
-	local car = myCar()
-	local look, key = {}, { modelIds[cfg.car.Model or ""] or "" }
-	for _, part in ipairs(carParts) do
-		local id = carIds[part[1]] and carIds[part[1]][cfg.car[part[1]] or ""]
-		if id then
-			look[part[1]] = id
-			table.insert(key, id)
-		end
-	end
-	key = table.concat(key, "|")
-	if key == "" or key == "|" then key = "" end
-	if not force and carState.car == car and carState.key == key and (not carState.glow or carState.glow.Parent) and (not carState.body or carState.body.Parent) then return end
-	if carState.car ~= car then table.clear(carSaved) end
-	undoCar()
-	carState.car, carState.key = car, key
-	if car and key ~= "" then
-		local id = modelIds[cfg.car.Model or ""]
-		local body = id and id ~= (car:GetAttribute("FicheVoiture") or car.Name) and swapBody(car, id)
-		paintCar(car, look)
-		if body then
-			local glow = carState.glow
-			paintCar(body, look)
-			carState.glow = glow
-		end
-	end
-end
-S.refreshCar = function(force) pcall(refreshCar, force) restoreIdentity() end
-
-if next(carLists) then
-	local cs = skinTab:Section({ name = "Skin del Coche", side = "right" })
-	if #modelNames > 1 then
-		cs:Dropdown({ name = "Modelo del Coche", items = modelNames, default = table.find(modelNames, cfg.car.Model) and cfg.car.Model or NO_GUN, NoSave = true, Callback = function(v)
-			cfg.car.Model = v ~= NO_GUN and v or nil
-			S.refreshCar(true)
-			S.carIcon()
-		end })
-	end
-	for _, part in ipairs(carParts) do
-		local names = carLists[part[1]]
-		cs:Dropdown({ name = part[2], items = names, default = table.find(names, cfg.car[part[1]]) and cfg.car[part[1]] or NO_GUN, NoSave = true, Callback = function(v)
-			cfg.car[part[1]] = v ~= NO_GUN and v or nil
-			S.refreshCar(true)
-		end })
-	end
-	cs:Label({ name = "Cambia el modelo de tu coche y píntalo con cualquier pintura, vinilo, vidrio, faro o neón. El icono de tu barra también cambia. Solo lo ves tú. Se aplica cuando sacas tu coche." })
-end
-
 local rs = skinTab:Section({ name = "Restablecer", side = "right" })
 rs:Button({ name = "Restablecer Todo", Callback = function()
 	eachMenuList(function(list, weapon)
@@ -1408,8 +1170,6 @@ hub:Label({ name = "v" .. VERSION .. " - Control Derecho abre y cierra el menú.
 function S.Unload()
 	pcall(takeOff)
 	pcall(dropLook)
-	if undoCar then pcall(undoCar) end
-	if S.carIcon then cfg.car = {} S.carIcon() end
 	pcall(setSounds, nil, nil)
 	save()
 	if G.EzeGW == S then G.EzeGW = nil end
@@ -1439,7 +1199,6 @@ task.spawn(function()
 		if S.extras then S.extras() end
 		tick += 1
 		if tick % 10 == 0 then
-			if S.refreshCar then S.refreshCar() S.carIcon() end
 			safeOutfit()
 			safeMenus()
 			save()
