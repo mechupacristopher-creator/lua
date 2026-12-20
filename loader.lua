@@ -28,6 +28,7 @@ local GAMES = {
 	[2760462624] = { "Undisputed Combat", "UC/undisputed_hub.lua" },
 	[10776816185] = { "Road to Area 51", "A51/area51_hub.lua" },
 	[5361032378] = { "Sol's RNG", "SolsRNG/solsrng_hub.lua" },
+	[10773721222] = { "Knockout Legends", "KOL/knockoutlegends_hub.lua" },
 }
 
 local function notify(text)
