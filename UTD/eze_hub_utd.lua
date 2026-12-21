@@ -30,6 +30,9 @@ local cfg = {
 	autoDungeon = false,
 	dungeonHardcore = true,
 	dungeonStop = 20,
+	christmas = false,
+	christmasDiff = "Normal",
+	autoClaim = false,
 	autoAbility = true,
 	autoFish = false,
 	infTower = false,
@@ -832,6 +835,133 @@ local function dungeonLobbyTick()
 	notify("Dungeon", "Entering " .. sel)
 end
 
+local lastChristmasTry, christmasPad = 0, 0
+local function standOn(hrp, part)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { lp.Character }
+	params.RespectCanCollide = true
+	local hit = workspace:Raycast(part.Position + Vector3.new(0, part.Size.Y / 2 + 2, 0), Vector3.new(0, -80, 0), params)
+	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+	local y = hit and hit.Position.Y + (hum and hum.HipHeight or 2) + hrp.Size.Y / 2 or part.Position.Y
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.new(Vector3.new(part.Position.X, y, part.Position.Z)) * hrp.CFrame.Rotation
+end
+local function christmasPads()
+	local area = workspace.Lobby:FindFirstChild("ChristmasEventLobby")
+	local folder = area and area:FindFirstChild("EventTeleporters")
+	local pads = {}
+	for _, t in ipairs(folder and folder:GetChildren() or {}) do
+		local hitbox = t:FindFirstChild("hitbox")
+		if hitbox and t.Name:match("^ChristmasEvent" .. cfg.christmasDiff .. "Teleporter%d+$") then table.insert(pads, hitbox) end
+	end
+	table.sort(pads, function(a, b) return a:GetFullName() < b:GetFullName() end)
+	return pads
+end
+
+local function christmasTick()
+	local pads = christmasPads()
+	if #pads == 0 then status = "Christmas: no " .. cfg.christmasDiff .. " teleporters in this lobby" return end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	status = string.format("Christmas %s: waiting for teleport", cfg.christmasDiff)
+	if os.clock() - lastChristmasTry < 20 then return end
+	lastChristmasTry = os.clock()
+	christmasPad = christmasPad % #pads + 1
+	standOn(hrp, pads[christmasPad])
+	notify("Christmas Map", string.format("%s teleporter %d/%d", cfg.christmasDiff, christmasPad, #pads))
+end
+
+local claimSent = {}
+local function claimOnce(key, label, ...)
+	if os.clock() - (claimSent[key] or -60) < 30 then return end
+	claimSent[key] = os.clock()
+	fire(...)
+	notify("Claimed", label)
+	task.wait(0.4)
+end
+
+local function claimTick()
+	local data = G.data
+	local function each(list, f) if list then for k in list:Pairs() do f(k, list[k]) end end end
+	local function try(f)
+		local ok, e = pcall(f)
+		fixIdentity()
+		if not ok then getgenv().TD_LASTERR = "claim: " .. tostring(e) end
+	end
+	try(function()
+		local gm = G.GiftManager
+		local tr = gm:GetPrimaryTrack()
+		if not tr then return end
+		local id = tr.Config.TrackId
+		if gm:CanClaim(data, tr) then claimOnce("gift" .. id, "Daily gift", "PlayerClaimGift", id) end
+		for i in ipairs(tr:GetStreakRewards()) do
+			if gm:CanClaimStreak(data, tr, i) then claimOnce("streak" .. i, "Gift streak reward " .. i, "PlayerClaimGiftStreak", id, i) end
+		end
+	end)
+	try(function()
+		local am = G.AttendanceManager
+		local tr = am:GetActiveTrack()
+		if not tr then return end
+		for i = 1, tr:GetTierCount() do
+			if am:CanClaimTier(data, tr, i) then claimOnce("att" .. i, "Attendance reward " .. i, "PlayerClaimAttendanceTier", i) end
+		end
+	end)
+	try(function()
+		local cm = G.CalendarManager
+		local tr = cm:GetActiveTrack()
+		if not tr then return end
+		for d = 1, tr:GetDayCount() do
+			if cm:CanClaimDay(data, tr, d) then claimOnce("cal" .. d, "Calendar day " .. d, "PlayerClaimCalendarReward", d) end
+		end
+	end)
+	try(function()
+		each(data.questboardSlots, function(k, s)
+			if not s.claimed and (s.times or 0) >= (s.neededTimes or math.huge) then
+				claimOnce("qb" .. k, "Quest board quest", "PlayerClaimQuestboardSlot", tonumber(k))
+			end
+		end)
+	end)
+	try(function()
+		for _, kind in ipairs({ "daily", "weekly" }) do
+			each(data.battlepassQuests[kind], function(_, q)
+				if q.completed and not q.claimed then claimOnce("bpq" .. q.uiId, "Battle pass quest", "BPQ_Claim", kind, q.uiId) end
+			end)
+		end
+	end)
+	try(function()
+		local passes = data:GetBattlepasses()
+		for _, id in ipairs({ "ChristmasBattlepass26", "MainBattlepass" }) do
+			local bp = passes[id]
+			if bp then bp:SetFallback(G.Item.Battlepass[id]) end
+			local premium = bp and select(2, pcall(function() return data:HasBattlepassPremium(id) end)) == true
+			local ready = false
+			for i = 1, bp and bp:GetLevel() or 0 do
+				for _, p in ipairs(premium and { false, true } or { false }) do
+					if not bp:IsRewardClaimed(i, p) and bp:GetRewardForLevel(i, p) then ready = true end
+				end
+			end
+			if ready then claimOnce("bp" .. id, "Battle pass rewards", "PlayerClaimAllRewards", id) end
+		end
+	end)
+	try(function()
+		local present = workspace.Lobby:FindFirstChild("ChristmasPresent")
+		local box = present and present:FindFirstChild("Box")
+		local prompt = box and box:FindFirstChild("Claim")
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not (prompt and prompt.Enabled and hrp and fireproximityprompt) then return end
+		if os.clock() - (claimSent.present or -60) < 30 then return end
+		claimSent.present = os.clock()
+		local back = hrp.CFrame
+		standOn(hrp, box)
+		task.wait(0.6)
+		fireproximityprompt(prompt)
+		task.wait(1)
+		if hrp.Parent then hrp.AssemblyLinearVelocity = Vector3.zero hrp.CFrame = back end
+		notify("Claimed", "Christmas Present")
+	end)
+end
+
 local lastSpeedTry = 0
 local function speedTick()
 	if os.clock() - lastSpeedTry < 5 then return end
@@ -874,6 +1004,7 @@ local function step()
 		if cfg.autoBounty then bountyLobbyTick()
 		elseif claimBounty() then return
 		elseif cfg.autoDungeon then dungeonLobbyTick()
+		elseif cfg.christmas then christmasTick()
 		else status = "In lobby: join a match" end
 		return
 	end
@@ -1000,7 +1131,7 @@ local window = Library:window({ name = "Eze Hub" })
 local screen = guiParent:FindFirstChild("MonolithUI")
 
 local function addTab(name, _, order)
-	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Settings = "lucide:settings" }
+	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Christmas = "lucide:gift", Settings = "lucide:settings" }
 	return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
 end
 local function clearPage(page)
@@ -1416,6 +1547,22 @@ do
 	dungeonPoolL = infoRow(info, "Rubies in pool")
 end
 
+local christmasPage = addTab("Christmas", "🎄", 5)
+local snowL, attendL, streakL
+do
+	local farm = section(christmasPage, "Christmas Map", 1)
+	toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
+	segmented(farm, "Difficulty", nil, "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
+	hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
+	local claim = section(christmasPage, "Auto claim", 2)
+	toggle(claim, "Auto claim everything", "Claims every event reward when it is ready", "autoClaim")
+	hint(claim, "In the lobby, every 15 seconds: daily gift and streak rewards, attendance (playtime) rewards, calendar days, quest board quests, battle pass quests and levels, and the daily Christmas Present.")
+	local info = section(christmasPage, "Event", 3)
+	snowL = infoRow(info, "Snowflakes")
+	attendL = infoRow(info, "Playtime today")
+	streakL = infoRow(info, "Gift streak")
+end
+
 local cardsPage = addTab("Cards", "🃏", 5)
 do
 	local card = section(cardsPage, "Dungeon cards", 1)
@@ -1518,6 +1665,9 @@ local function refresh()
 	matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
 	dungeonFloorL.Text = string.format("%s / reset after %d", tostring(G.isDungeon and dungeonFloor() or floorIndex(gameCall(function() return G.data.selectedFloorId end)) or "—"), cfg.dungeonStop)
 	dungeonPoolL.Text = tostring(gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) or 0)
+	snowL.Text = tostring(gameCall(function() return G.data:GetItemAmount("ChristmasEventCurrency26") end) or 0)
+	attendL.Text = tostring(gameCall(function() return math.floor(G.AttendanceManager:GetProgress(G.data, G.AttendanceManager:GetActiveTrack()) / 60) .. " min" end) or "—")
+	streakL.Text = tostring(gameCall(function() local tr = G.GiftManager:GetPrimaryTrack() return G.GiftManager:GetStreak(G.data, tr) .. " / " .. tr:GetMaxStreakDay() end) or "—")
 end
 
 getgenv().TD_UNLOAD = function()
@@ -1563,6 +1713,13 @@ task.spawn(function()
 			end
 		end
 		task.wait(5.5)
+	end
+end)
+
+task.spawn(function()
+	while alive do
+		if cfg.autoClaim and G.serverType == "Lobby" then claimTick() end
+		task.wait(15)
 	end
 end)
 
