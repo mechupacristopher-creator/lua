@@ -1,4 +1,4 @@
-local VERSION = "1.9.2"
+local VERSION = "1.10.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -15,7 +15,7 @@ local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/ma
 local CFG_FILE = "guildwars_hub_cfg.json"
 
 local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
-	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, esp = false, espBots = true, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
+	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, shareSkins = false, esp = false, espBots = true, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(data) == "table" then
@@ -137,12 +137,13 @@ end
 
 local gunLook = { sounds = {} }
 
-local function dropLook()
-	if gunLook.copy then pcall(gunLook.copy.Destroy, gunLook.copy) end
-	for part in pairs(gunLook.hidden or {}) do
+local function dropLook(state)
+	state = state or gunLook
+	if state.copy then pcall(state.copy.Destroy, state.copy) end
+	for part in pairs(state.hidden or {}) do
 		if part.Parent then part.LocalTransparencyModifier = 0 end
 	end
-	gunLook.copy, gunLook.hidden, gunLook.model, gunLook.id = nil, nil, nil, nil
+	state.copy, state.hidden, state.model, state.id = nil, nil, nil, nil
 end
 
 local function flushSounds(weapon)
@@ -197,22 +198,12 @@ local function setSounds(real, id)
 	pcall(flushSounds, real)
 end
 
-local function refreshLook()
-	local id = gunIds[cfg.gunLook]
-	local model = heldModel()
-	local char = LP.Character
-	local tool = char and char:FindFirstChildOfClass("Tool")
-	local real = tool and tool:GetAttribute("Weapon")
-	setSounds(real, id)
-	if not id or not model or not real or model.Name == id then
-		if gunLook.copy then dropLook() end
+local function lookOn(state, model, id)
+	if state.model == model and state.id == id and state.copy and state.copy.Parent then
+		for part in pairs(state.hidden) do part.LocalTransparencyModifier = 1 end
 		return
 	end
-	if gunLook.model == model and gunLook.id == id and gunLook.copy and gunLook.copy.Parent then
-		for part in pairs(gunLook.hidden) do part.LocalTransparencyModifier = 1 end
-		return
-	end
-	dropLook()
+	dropLook(state)
 	local copy = Looks[id]:Clone()
 	local root = model.PrimaryPart
 	copy:PivotTo(root.CFrame)
@@ -236,7 +227,21 @@ local function refreshLook()
 	end
 	copy.Name = "EzeLook"
 	copy.Parent = workspace.CurrentCamera
-	gunLook.copy, gunLook.hidden, gunLook.model, gunLook.id = copy, hidden, model, id
+	state.copy, state.hidden, state.model, state.id = copy, hidden, model, id
+end
+
+local function refreshLook()
+	local id = gunIds[cfg.gunLook]
+	local model = heldModel()
+	local char = LP.Character
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	local real = tool and tool:GetAttribute("Weapon")
+	setSounds(real, id)
+	if not id or not model or not real or model.Name == id then
+		if gunLook.copy then dropLook() end
+		return
+	end
+	lookOn(gunLook, model, id)
 end
 
 local tracerNames = { NO_GUN, "Foudre", "Galaxie", "Mafia", "Fusee", "Enfer", "Os", "Horreur", "Momie", "Glace", "Noel", "AWPNoel", "PainEpice", "Paintball", "Radiation", "Bleu", "Top10" }
@@ -564,7 +569,7 @@ local function meshOf(handle)
 	return mesh and mesh.MeshId or ""
 end
 
-local function dressSkins(char, item)
+local function dressSkins(char, item, w)
 	local skins = {}
 	if type(item.peau) == "table" then table.insert(skins, item.peau) end
 	for _, skin in ipairs(type(item.peaux) == "table" and item.peaux or {}) do table.insert(skins, skin) end
@@ -572,7 +577,7 @@ local function dressSkins(char, item)
 	for _, skin in ipairs(skins) do
 		local look = skin.sa and findLook(tostring(skin.sa))
 		if look and skin.maillage then
-			for _, acc in ipairs(worn.items) do
+			for _, acc in ipairs(w.items) do
 				local handle = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
 				if handle and handle:IsA("MeshPart") and meshOf(handle):match("%d+$") == tostring(skin.maillage) then
 					for _, old in ipairs(handle:GetChildren()) do
@@ -589,29 +594,30 @@ local function dressSkins(char, item)
 			if part:IsA("BasePart") and part.Name ~= "Head" and part.Name ~= "HumanoidRootPart" and not part:HasTag("ModsInvisible") then
 				part:AddTag("ModsInvisible")
 				part.LocalTransparencyModifier = 1
-				table.insert(worn.tagged, part)
+				table.insert(w.tagged, part)
 			end
 		end
 	end
 end
 
-local function takeOff()
-	for _, part in ipairs(worn.items) do pcall(part.Destroy, part) end
-	for _, part in ipairs(worn.tagged or {}) do
+local function takeOff(w)
+	w = w or worn
+	for _, part in ipairs(w.items) do pcall(part.Destroy, part) end
+	for _, part in ipairs(w.tagged or {}) do
 		if part.Parent then
 			part:RemoveTag("ModsInvisible")
 			part.LocalTransparencyModifier = 0
 		end
 	end
-	worn.tagged = {}
-	for acc, owner in pairs(worn.removed or {}) do
+	w.tagged = {}
+	for acc, owner in pairs(w.removed or {}) do
 		if owner.Parent and not acc.Parent then acc.Parent = owner end
 	end
-	worn.removed = {}
-	for part, transparency in pairs(worn.hidden) do
+	w.removed = {}
+	for part, transparency in pairs(w.hidden) do
 		if part.Parent then part.Transparency = transparency end
 	end
-	worn.items, worn.hidden, worn.char, worn.id = {}, {}, nil, nil
+	w.items, w.hidden, w.char, w.id = {}, {}, nil, nil
 end
 
 local function bodyFit(char)
@@ -626,8 +632,9 @@ local function bodyFit(char)
 	return Vector3.one
 end
 
-local function putOn(char, id)
-	worn.removed = worn.removed or {}
+local function putOn(char, id, w)
+	w = w or worn
+	w.removed = w.removed or {}
 	local hum, head = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("Head")
 	if not hum or not head then return end
 	local item = Outfits.objets[tonumber(id)]
@@ -637,10 +644,10 @@ local function putOn(char, id)
 	for _, acc in ipairs(char:GetChildren()) do
 		local handle = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
 		if handle and handle:IsA("BasePart") and handle:FindFirstChildOfClass("WrapLayer") and not acc:GetAttribute("EzeOutfit") then
-			worn.removed[acc] = char
+			w.removed[acc] = char
 			acc.Parent = nil
 		elseif handle and handle:IsA("BasePart") and (item.teteRemplacee or item.tenueComplete) then
-			worn.hidden[handle] = handle.Transparency
+			w.hidden[handle] = handle.Transparency
 			handle.Transparency = 1
 		end
 	end
@@ -693,12 +700,12 @@ local function putOn(char, id)
 			copy:Destroy()
 			copy = nil
 		end
-		if copy then table.insert(worn.items, copy) end
+		if copy then table.insert(w.items, copy) end
 	end
-	worn.tagged = worn.tagged or {}
-	local dressed, why = pcall(dressSkins, char, item)
+	w.tagged = w.tagged or {}
+	local dressed, why = pcall(dressSkins, char, item, w)
 	if not dressed then S.lastError = tostring(why) end
-	worn.char, worn.id = char, id
+	w.char, w.id = char, id
 end
 
 S.outfitIds = outfitIds
@@ -730,6 +737,138 @@ local function save()
 		pcall(writefile, CFG_FILE, json)
 	end
 end
+
+local DB = "https://eze-hub-default-rtdb.europe-west1.firebasedatabase.app/gw/"
+local http = request or http_request or (syn and syn.request)
+local shared, others = {}, {}
+
+local function call(method, path, body)
+	if not http or game.JobId == "" then return end
+	local ok, res = pcall(http, { Url = DB .. game.JobId .. path .. ".json", Method = method, Body = body, Headers = { ["Content-Type"] = "application/json" } })
+	if ok and type(res) == "table" and res.StatusCode == 200 then return res.Body or "" end
+end
+
+local function myCard()
+	if not cfg.shareSkins then return nil end
+	local skins = {}
+	if cfg.enabled then
+		for weapon, skin in pairs(cfg.skins) do skins[weapon] = skin end
+	end
+	return { u = LP.UserId, o = cfg.outfit, g = cfg.gunLook, t = cfg.tracer, s = skins }
+end
+
+local function syncCards()
+	local card = myCard()
+	local key = card and HttpService:JSONEncode(card) or ""
+	if key ~= S.sentKey or (card and os.clock() - (S.sentAt or 0) > 30) then
+		if card then
+			card.at = os.time()
+			local text = HttpService:JSONEncode(card)
+			if #text < 2000 and call("PUT", "/" .. LP.UserId, HttpService:JSONEncode(text)) then S.sentKey, S.sentAt = key, os.clock() end
+		elseif call("DELETE", "/" .. LP.UserId) then
+			S.sentKey = key
+		end
+	end
+	if not cfg.shareSkins then
+		shared = {}
+		return
+	end
+	local got = call("GET", "")
+	if not got then return end
+	local ok, list = pcall(HttpService.JSONDecode, HttpService, got)
+	local fresh = {}
+	for _, raw in pairs(ok and type(list) == "table" and list or {}) do
+		local good, entry = pcall(HttpService.JSONDecode, HttpService, raw)
+		local uid = good and type(entry) == "table" and tonumber(entry.u)
+		if uid and uid ~= LP.UserId and os.time() - (tonumber(entry.at) or 0) < 75 then fresh[uid] = entry end
+	end
+	shared = fresh
+end
+
+local function undressOther(st)
+	pcall(takeOff, st.worn)
+	pcall(dropLook, st.look)
+	for model, entry in pairs(st.painted) do
+		if model.Parent then pcall(paint, model, entry.real) end
+	end
+	st.painted = {}
+	for tool, old in pairs(st.tracers) do
+		if tool.Parent then tool:SetAttribute("TracerArme", old ~= false and old or nil) end
+	end
+	st.tracers = {}
+end
+
+local function dressOther(player, card, st)
+	local char = player.Character
+	local w = st.worn
+	local id = card and outfitIds[card.o]
+	local broken = false
+	for _, part in ipairs(w.items) do
+		if not part.Parent then broken = true break end
+	end
+	if w.id ~= id or w.char ~= char or broken then
+		takeOff(w)
+		if id and char and char:FindFirstChild("Head") then putOn(char, id, w) end
+	end
+	local model = char and Shown[char]
+	model = model and model.Parent and model.PrimaryPart and model or nil
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	local skins = card and type(card.s) == "table" and card.s or {}
+	for painted, entry in pairs(st.painted) do
+		if painted ~= model or skins[painted.Name] ~= entry.skin then
+			if painted.Parent then paint(painted, entry.real) end
+			st.painted[painted] = nil
+		end
+	end
+	local skin = model and skins[model.Name]
+	if ready and skin and Mods.camos[skin] and not st.painted[model] then
+		local real = tool and tool:GetAttribute("Weapon") == model.Name and Mods.decoder(tool:GetAttribute("Mods")) or {}
+		st.painted[model] = { skin = skin, real = real }
+		local mods = table.clone(real)
+		mods.Skin = skin
+		paint(model, mods)
+	end
+	local look = card and gunIds[card.g]
+	if okGuns and Looks and look and model and model.Name ~= look then
+		lookOn(st.look, model, look)
+	elseif st.look.copy then
+		dropLook(st.look)
+	end
+	local want = card and type(card.t) == "string" and card.t ~= "" and card.t ~= NO_GUN and card.t .. "Arme" or nil
+	if tool and want and tool:GetAttribute("TracerArme") ~= want then
+		if st.tracers[tool] == nil then st.tracers[tool] = tool:GetAttribute("TracerArme") or false end
+		tool:SetAttribute("TracerArme", want)
+	end
+end
+
+local function dressOthers()
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LP then
+			local card = shared[player.UserId]
+			local st = others[player]
+			if card and not st then
+				st = { worn = { items = {}, hidden = {} }, look = {}, painted = {}, tracers = {} }
+				others[player] = st
+			end
+			if st then
+				local ok, err = pcall(dressOther, player, card, st)
+				if not ok then S.lastError = tostring(err) end
+				if not card then
+					undressOther(st)
+					others[player] = nil
+				end
+			end
+		end
+	end
+	for player, st in pairs(others) do
+		if not player.Parent then
+			undressOther(st)
+			others[player] = nil
+		end
+	end
+	restoreIdentity()
+end
+S.shared, S.others = function() return shared end, others
 
 local Library = loadstring(game:HttpGet(REPO .. "lib/eze_ui.lua"))()
 if not alive() then pcall(function() Library:Unload() end) return end
@@ -997,6 +1136,13 @@ end })
 rs:Label({ name = "Lo bloqueado solo lo ves tú y nunca se envía al servidor. Lo que es tuyo o gratis se equipa de verdad." })
 rs:Label({ name = "La pantalla de kill la ve el jugador que matas, así que una de pago no hace nada." })
 
+local es = skinTab:Section({ name = "Usuarios de Eze Hub", side = "right" })
+es:Toggle({ name = "Compartir Skins", default = cfg.shareSkins, Callback = function(v)
+	cfg.shareSkins = v
+	task.spawn(pcall, syncCards)
+end })
+es:Label({ name = "Ves las skins de otros usuarios de Eze Hub en tu servidor y ellos ven las tuyas. Solo funciona entre usuarios con esto activado." })
+
 local miscTab = win:Tab({ name = "Otros", icon = "lucide:settings" })
 local okSlide, SlideAnim = pcall(function() return require(Weapons:WaitForChild("SlideAnim", 10)) end)
 restoreIdentity()
@@ -1199,6 +1345,9 @@ hub:Button({ name = "Cerrar Hub", Callback = function() S.Unload() end })
 hub:Label({ name = "v" .. VERSION .. " - Control Derecho abre y cierra el menú." })
 
 function S.Unload()
+	for _, st in pairs(others) do pcall(undressOther, st) end
+	table.clear(others)
+	if S.sentKey and S.sentKey ~= "" then task.spawn(pcall, call, "DELETE", "/" .. LP.UserId) end
 	pcall(takeOff)
 	pcall(dropLook)
 	pcall(setSounds, nil, nil)
@@ -1226,6 +1375,13 @@ function S.Unload()
 end
 
 task.spawn(function()
+	while alive() do
+		pcall(syncCards)
+		task.wait(5)
+	end
+end)
+
+task.spawn(function()
 	local tick = 0
 	while alive() do
 		safeRefresh()
@@ -1233,6 +1389,7 @@ task.spawn(function()
 		tick += 1
 		if tick % 10 == 0 then
 			safeOutfit()
+			if okOutfits then pcall(dressOthers) end
 			safeMenus()
 			save()
 		end
