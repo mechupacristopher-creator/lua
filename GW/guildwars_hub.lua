@@ -1,4 +1,4 @@
-local VERSION = "1.10.0"
+local VERSION = "1.11.2"
 
 local G = getgenv()
 local TOKEN = {}
@@ -15,7 +15,7 @@ local REPO = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/ma
 local CFG_FILE = "guildwars_hub_cfg.json"
 
 local cfg = { enabled = false, skins = {}, fx = {}, outfit = "", gunLook = "", tracer = "",
-	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, shareSkins = false, esp = false, espBots = true, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
+	aim = false, aimPlayers = true, aimBots = true, aimKey = "Clic Derecho", aimPart = "Cabeza", aimFov = 120, aimSmooth = 5, aimRange = 600, wallCheck = true, showFov = true, noSpread = false, silentAim = false, noSlideCooldown = false, infStamina = false, noJumpDelay = false, shareSkins = false, legitAssist = false, legitStrength = 3, legitFov = 90, recoilControl = false, recoilAmount = 60, legitPart = "Torso", legitMouseOnly = true, trigger = false, triggerDelay = 90, triggerAimOnly = true, esp = false, espBots = true, streamer = false, hitSound = "Ninguno", killSound = "Ninguno" }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(data) == "table" then
@@ -983,6 +983,131 @@ local function aimStep(dt)
 	Look.regardSupp = (Look.regardSupp or Vector2.zero) + Vector2.new(yaw, pitch) * step
 end
 
+local function legitPick(radius)
+	local cam = workspace.CurrentCamera
+	local center = cam.ViewportSize / 2
+	local best, bestGap
+	for _, model in ipairs(aimTargets()) do
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		local part = hum and hum.Health > 0 and model:IsDescendantOf(workspace) and not model:GetAttribute("InSafeZone")
+			and (cfg.legitPart == "Cabeza" and model:FindFirstChild("Head") or model:FindFirstChild("UpperTorso") or model:FindFirstChild("HumanoidRootPart"))
+		if part and (part.Position - cam.CFrame.Position).Magnitude <= cfg.aimRange then
+			local point, visible = cam:WorldToViewportPoint(part.Position)
+			local gap = (Vector2.new(point.X, point.Y) - center).Magnitude
+			if model == S.legitTarget then gap *= 0.6 end
+			if visible and gap < radius and (not bestGap or gap < bestGap)
+				and Sight.MurEntre(cam.CFrame.Position, part.Position, { LP.Character, model, workspace:FindFirstChild("FX") or model }) == nil then
+				best, bestGap = part, gap
+			end
+		end
+	end
+	return best, bestGap
+end
+
+local function legitStep(dt)
+	if not cfg.legitAssist or cfg.aim or not ready or not heldModel() or Look.curseurLibre or LP.Character:GetAttribute("InSafeZone") then
+		S.legitTarget = nil
+		return
+	end
+	if not (UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)) then
+		S.legitTarget = nil
+		return
+	end
+	if cfg.legitMouseOnly and not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) and UIS:GetMouseDelta().Magnitude < 0.5 then return end
+	local cam = workspace.CurrentCamera
+	local radius = cfg.legitFov * math.max(cam.ViewportSize.Y, 1) / 1080
+	local part, gap = legitPick(radius)
+	if not part then
+		S.legitTarget = nil
+		return
+	end
+	S.legitTarget = part.Parent
+	if os.clock() > (S.legitShiftAt or 0) then
+		S.legitShiftAt = os.clock() + 0.4 + math.random() * 0.5
+		local size = part.Size * 0.25
+		S.legitShift = Vector3.new((math.random() - 0.5) * size.X, (math.random() - 0.5) * size.Y, 0)
+	end
+	local aimAt = part.CFrame:PointToWorldSpace(S.legitShift or Vector3.zero)
+	local want, now = (aimAt - cam.CFrame.Position).Unit, cam.CFrame.LookVector
+	local yaw = wrapAngle(math.atan2(-want.X, -want.Z) - math.atan2(-now.X, -now.Z))
+	local pitch = math.asin(math.clamp(want.Y, -1, 1)) - math.asin(math.clamp(now.Y, -1, 1))
+	if yaw ~= yaw or pitch ~= pitch then return end
+	local pull = (1 - (gap / radius) ^ 2) * (0.8 + math.random() * 0.4)
+	local step = math.clamp((1 - math.exp(-cfg.legitStrength * 5 * dt)) * pull, 0, 0.4)
+	Look.regardSupp = (Look.regardSupp or Vector2.zero) + Vector2.new(yaw, pitch) * step
+end
+
+local recoilOld = {}
+local function setRecoil(cut)
+	if not okGuns or type(Data) ~= "table" or not setreadonly then return end
+	for _, stats in pairs(Data) do
+		local recoil = type(stats) == "table" and type(stats.Recoil) == "table" and stats.Recoil
+		if recoil and type(recoil.Up) == "number" then
+			local old = recoilOld[recoil]
+			local frozen = table.isfrozen(recoil)
+			if frozen then setreadonly(recoil, false) end
+			if cut then
+				if not old then
+					old = { Up = recoil.Up, Side = recoil.Side }
+					recoilOld[recoil] = old
+				end
+				recoil.Up = old.Up * cut
+				if type(old.Side) == "number" then recoil.Side = old.Side * cut end
+			elseif old then
+				recoil.Up, recoil.Side = old.Up, old.Side
+				recoilOld[recoil] = nil
+			end
+			if frozen then setreadonly(recoil, true) end
+		end
+	end
+end
+S.applyRecoil = function()
+	local cut = cfg.recoilControl and math.clamp(1 - cfg.recoilAmount / 100, 0, 1) or nil
+	if cut ~= S.recoilCut then
+		local ok, err = pcall(setRecoil, cut)
+		if ok then S.recoilCut = cut else S.lastError = tostring(err) end
+	end
+end
+
+local function triggerTarget()
+	local cam = workspace.CurrentCamera
+	local ray = cam:ViewportPointToRay(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { LP.Character, cam, workspace:FindFirstChild("FX") }
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * cfg.aimRange, params)
+	if not hit then return end
+	for _, model in ipairs(aimTargets()) do
+		if hit.Instance:IsDescendantOf(model) then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 and not model:GetAttribute("InSafeZone") then return model end
+			return
+		end
+	end
+end
+
+local function triggerLoop()
+	local seen, seenAt, nextShot = nil, 0, 0
+	while alive() do
+		local armed = cfg.trigger and ready and mouse1press and heldModel() and not Look.curseurLibre and not LP.Character:GetAttribute("InSafeZone")
+			and (not cfg.triggerAimOnly or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2))
+			and not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+		local ok, model = false, nil
+		if armed then ok, model = pcall(triggerTarget) end
+		model = ok and model or nil
+		if model ~= seen then
+			seen, seenAt = model, os.clock() + (cfg.triggerDelay + math.random(0, 45)) / 1000
+		end
+		if model and os.clock() >= seenAt and os.clock() >= nextShot then
+			mouse1press()
+			task.wait(0.03 + math.random() * 0.04)
+			mouse1release()
+			nextShot = os.clock() + 0.09 + math.random() * 0.08
+		end
+		task.wait()
+	end
+end
+
 local gunScript = LP.PlayerScripts:FindFirstChild("ArmesClient", true)
 if okAim and hookmetamethod and getnamecallmethod and getcallingscript and gunScript and not G.EzeGWAimRay then
 	G.EzeGWAimRay = true
@@ -1016,6 +1141,8 @@ if okAim and type(Look) == "table" and type(Crew.memeEquipe) == "function" and t
 			end
 		end
 		local ok, err = pcall(aimStep, dt)
+		if not ok then S.lastError = tostring(err) end
+		ok, err = pcall(legitStep, dt)
 		if not ok then S.lastError = tostring(err) end
 	end)
 end
@@ -1061,6 +1188,24 @@ at:Slider({ name = "Distancia Máxima", min = 50, max = 2000, default = cfg.aimR
 at:Toggle({ name = "Ignorar Detrás de Paredes", default = cfg.wallCheck, Callback = setCfg("wallCheck") })
 at:Toggle({ name = "Mostrar Círculo FOV", default = cfg.showFov, Callback = setCfg("showFov") })
 at:Label({ name = "No apunta a tus compañeros de guild ni a nadie en zona segura." })
+
+local legitTab = win:Tab({ name = "Legit", icon = "lucide:shield-check" })
+local la = legitTab:Section({ name = "Asistencia de Apuntado", side = "left" })
+la:Toggle({ name = "Asistencia de Apuntado", default = cfg.legitAssist, Callback = setCfg("legitAssist") })
+la:Slider({ name = "Fuerza", min = 1, max = 10, default = cfg.legitStrength, decimals = 0, Callback = setCfg("legitStrength") })
+la:Slider({ name = "Radio", min = 20, max = 200, default = cfg.legitFov, decimals = 0, Callback = setCfg("legitFov") })
+la:Dropdown({ name = "Parte del Cuerpo", items = { "Torso", "Cabeza" }, default = cfg.legitPart, Callback = setCfg("legitPart") })
+la:Toggle({ name = "Solo al Mover el Ratón", default = cfg.legitMouseOnly, Callback = setCfg("legitMouseOnly") })
+la:Label({ name = "Ayuda suave mientras apuntas o disparas, como en consola. No funciona con el Aimbot activado." })
+local lr = legitTab:Section({ name = "Control de Retroceso", side = "left" })
+lr:Toggle({ name = "Control de Retroceso", default = cfg.recoilControl, Callback = setCfg("recoilControl") })
+lr:Slider({ name = "Reducción (%)", min = 10, max = 100, default = cfg.recoilAmount, decimals = 0, Callback = setCfg("recoilAmount") })
+lr:Label({ name = "100% es sin retroceso. Entre 40% y 70% parece un buen control de spray." })
+local lt = legitTab:Section({ name = "Triggerbot", side = "right" })
+lt:Toggle({ name = "Triggerbot", default = cfg.trigger, Callback = setCfg("trigger") })
+lt:Slider({ name = "Retraso (ms)", min = 30, max = 300, default = cfg.triggerDelay, decimals = 0, Callback = setCfg("triggerDelay") })
+lt:Toggle({ name = "Solo Apuntando", default = cfg.triggerAimOnly, Callback = setCfg("triggerAimOnly") })
+lt:Label({ name = "Dispara solo cuando la mira ya está sobre un enemigo, con un retraso humano." })
 
 local skinTab = win:Tab({ name = "Skins", icon = "lucide:palette" })
 local sk = skinTab:Section({ name = "Desbloquear", side = "left" })
@@ -1368,11 +1513,14 @@ function S.Unload()
 	for _, conn in ipairs(S.conns) do conn:Disconnect() end
 	pcall(function() RunService:UnbindFromRenderStep("EzeGWAim") end)
 	if S.spreadOff and okAim then Look.HipSpreadMul = 1 end
+	pcall(setRecoil, nil)
 	if fovCircle then pcall(function() fovCircle:Remove() end) end
 	for model in pairs(table.clone(S.painted)) do pcall(restore, model) end
 	restoreIdentity()
 	pcall(function() Library:Unload() end)
 end
+
+task.spawn(triggerLoop)
 
 task.spawn(function()
 	while alive() do
@@ -1385,6 +1533,7 @@ task.spawn(function()
 	local tick = 0
 	while alive() do
 		safeRefresh()
+		pcall(S.applyRecoil)
 		if S.extras then S.extras() end
 		tick += 1
 		if tick % 10 == 0 then
