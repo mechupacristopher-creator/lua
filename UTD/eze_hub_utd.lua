@@ -32,6 +32,8 @@ local cfg = {
 	dungeonStop = 20,
 	christmas = false,
 	christmasDiff = "Normal",
+	frostvale = false,
+	antiAfk = false,
 	autoClaim = false,
 	autoAbility = true,
 	autoFish = false,
@@ -847,20 +849,20 @@ local function standOn(hrp, part)
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.CFrame = CFrame.new(Vector3.new(part.Position.X, y, part.Position.Z)) * hrp.CFrame.Rotation
 end
-local function christmasPads()
+local function christmasPads(kind)
 	local area = workspace.Lobby:FindFirstChild("ChristmasEventLobby")
 	local folder = area and area:FindFirstChild("EventTeleporters")
 	local pads = {}
 	for _, t in ipairs(folder and folder:GetChildren() or {}) do
 		local hitbox = t:FindFirstChild("hitbox")
-		if hitbox and t.Name:match("^ChristmasEvent" .. cfg.christmasDiff .. "Teleporter%d+$") then table.insert(pads, hitbox) end
+		if hitbox and t.Name:match("^ChristmasEvent" .. kind .. "Teleporter%d+$") then table.insert(pads, hitbox) end
 	end
 	table.sort(pads, function(a, b) return a:GetFullName() < b:GetFullName() end)
 	return pads
 end
 
 local function christmasTick()
-	local pads = christmasPads()
+	local pads = christmasPads(cfg.christmasDiff)
 	if #pads == 0 then status = "Christmas: no " .. cfg.christmasDiff .. " teleporters in this lobby" return end
 	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
@@ -870,6 +872,380 @@ local function christmasTick()
 	christmasPad = christmasPad % #pads + 1
 	standOn(hrp, pads[christmasPad])
 	notify("Christmas Map", string.format("%s teleporter %d/%d", cfg.christmasDiff, christmasPad, #pads))
+end
+
+local lastFrostTry, frostPad = 0, 0
+local function frostJoinTick()
+	local pads = christmasPads("Frostvale")
+	if #pads == 0 then status = "Frostvale: no teleporters in this lobby" return end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	status = "Frostvale: waiting for teleport"
+	if os.clock() - lastFrostTry < 45 then return end
+	lastFrostTry = os.clock()
+	frostPad = frostPad % #pads + 1
+	standOn(hrp, pads[frostPad])
+	notify("Frostvale", string.format("Teleporter %d/%d", frostPad, #pads))
+end
+
+local frostTick
+do
+	local FC, A, state, conn, loadedMap, votedStart, waitingAt, waitSig, runOver, lastLeave
+	local function stateSig(s)
+		if not s then return "" end
+		local n = 0
+		for _, u in ipairs(s.units or {}) do n += (u.prestige or 0) * 100 + (u.rank or 0) + (u.options and 1000 or 0) end
+		for _, o in pairs(s.shop or {}) do if type(o) == "table" then n += (o.uid or 0) * 7 end end
+		return table.concat({ #(s.units or {}), tostring(s.locked), tostring(s.level), tostring(s.xp), tostring(s.blessed), tostring(s.options ~= nil), tostring(s.ballot ~= nil), n }, "|")
+	end
+	local frostLogs = {}
+	getgenv().TD_FROSTLOG = frostLogs
+	local function frostLog(s) table.insert(frostLogs, os.date("%H:%M:%S ") .. s) if #frostLogs > 60 then table.remove(frostLogs, 1) end end
+	local function frostAct(action, ...)
+		if action ~= "Move" then waitingAt, waitSig = os.clock(), stateSig(state) end
+		A:FireServer(action, ...)
+	end
+	local RARITY = { Common = 1, Rare = 2, Legendary = 3, Mythical = 4, Godly = 5, Divine = 6 }
+	local CARD_TIER = { Bronze = 1, Silver = 2, Gold = 3, Platinum = 4 }
+	local BLESS = { 6, 14, 11, 2, 13, 12, 5, 15, 9, 3, 10, 8, 7, 1, 4 }
+	local CURSE = { "BleedingImmunity", "BurningImmunity", "SlowImmunity", "Runner", "Healer", "Explosive", "Shielded", "Tank", "EnemySpeed", "EnemySpawnCount", "TowerRange", "Stealth", "EnemyHealth", "DoubleBosses", "TowerDamage" }
+	local GOOD_EFFECT = { [20] = 9, [16] = 9, [18] = 8, [19] = 8, [17] = 7, [21] = 7, [14] = 6, [13] = 5, [12] = 5, [9] = 4, [7] = 3, [2] = 3, [10] = 2, [11] = 2 }
+	local function rank(list, v) for i, x in ipairs(list) do if x == v then return #list - i + 1 end end return 0 end
+
+
+	local path, pathLen = {}, 0
+	local valid
+	local function loadPath()
+		local map = workspace:FindFirstChild("Map")
+		local lists = map and map:FindFirstChild("CheckpointLists")
+		local list = lists and lists:FindFirstChild("1")
+		if not list then return false end
+		local pts = {}
+		for _, p in ipairs(list:GetChildren()) do if p:IsA("BasePart") then table.insert(pts, p) end end
+		table.sort(pts, function(a, b) return tonumber(a.Name) < tonumber(b.Name) end)
+		path, pathLen = {}, 0
+		for i, p in ipairs(pts) do
+			local pos = Vector3.new(p.Position.X, 6, p.Position.Z)
+			if i > 1 then pathLen += (pos - path[i - 1].pos).Magnitude end
+			path[i] = { pos = pos, d = pathLen }
+		end
+		valid = FC.Placement(map)
+		loadedMap = map
+		return #path > 1
+	end
+
+	local function progress(pos)
+		pos = Vector3.new(pos.X, 6, pos.Z)
+		local best, bestD = math.huge, 0
+		for i = 1, #path - 1 do
+			local a, b = path[i].pos, path[i + 1].pos
+			local ab = b - a
+			local t = math.clamp((pos - a):Dot(ab) / ab:Dot(ab), 0, 1)
+			local dist = (a + ab * t - pos).Magnitude
+			if dist < best then best, bestD = dist, path[i].d + ab.Magnitude * t end
+		end
+		return bestD
+	end
+
+	local function pointAt(d)
+		d = math.clamp(d, 0, pathLen)
+		for i = 1, #path - 1 do
+			local a, b = path[i], path[i + 1]
+			if d <= b.d then
+				local dir = (b.pos - a.pos).Unit
+				return a.pos + dir * (d - a.d), dir
+			end
+		end
+		return path[#path].pos, (path[#path].pos - path[#path - 1].pos).Unit
+	end
+
+	local function towers() return workspace:FindFirstChild("EntityModels") and workspace.EntityModels:FindFirstChild("Towers") end
+	local function towerPos(key)
+		local t = towers() and towers():FindFirstChild(tostring(key))
+		return t and t.PrimaryPart and t.PrimaryPart.Position
+	end
+
+	local function freeSpot(near, dir, skipKey)
+		local side = Vector3.new(-dir.Z, 0, dir.X)
+		for _, along in ipairs({ 0, -2.5, 2.5, -5, 5, -7.5, 7.5 }) do
+			for _, lat in ipairs({ 4.3, -4.3, 4.8, -4.8, 5.5, -5.5, 6.5, -6.5, 8, -8 }) do
+				local q = near + dir * along + side * lat
+				local v = valid and valid(q)
+				if v then
+					local ok = true
+					for _, t in ipairs(towers() and towers():GetChildren() or {}) do
+						if t.Name ~= tostring(skipKey) and t.PrimaryPart and ((v - t.PrimaryPart.Position) * Vector3.new(1, 0, 1)).Magnitude < 4.2 then ok = false break end
+					end
+					if ok then return v end
+				end
+			end
+		end
+	end
+
+	local function frontProgress()
+		local em = workspace:FindFirstChild("EntityModels")
+		local best
+		for _, e in ipairs(em and em.Enemies:GetChildren() or {}) do
+			local p = e.PrimaryPart or e:FindFirstChild("HumanoidRootPart")
+			if p then
+				local d = progress(p.Position)
+				if not best or d > best then best = d end
+			end
+		end
+		return best
+	end
+
+	local function unitScore(u)
+		return (RARITY[u.rarity] or u.tier or 1) * 1e6 + (u.prestige or 1) * 1e4 + (u.damage or 0) / math.max(u.cooldown or 1, 0.1)
+	end
+	local CARRY = { Killua = 1.4, Gon = 1.4, Megumin = 1.4, ChristmasMegumin = 1.4, Piccolo = 1.4 }
+	local function unitDps(u) return (u.damage or 0) / math.max(u.cooldown or 1, 0.1) * (CARRY[u.id] or 1) end
+	local function carryOf(units)
+		local c
+		for _, u in ipairs(units) do
+			local rare = (RARITY[u.rarity] or 1) > 1
+			local cRare = c and (RARITY[c.rarity] or 1) > 1
+			if not c or (rare and not cRare) or (rare == cRare and unitDps(u) > unitDps(c)) then c = u end
+		end
+		return c
+	end
+	local function offerTier(o) return RARITY[o.stats and o.stats.rarity] or o.tier or 1 end
+	local function offerScore(o)
+		local u = FC.Units[o.id] or { Power = 1, Cooldown = 2, Hits = 1 }
+		return offerTier(o) * 1e6 + (CARRY[o.id] and 500 or 0) + u.Power * (u.Hits or 1) / u.Cooldown * 1000
+	end
+
+	local function cardScore(u, c)
+		local s = (CARD_TIER[c.tier] or 0) * 1000
+		if c.trait then
+			local slow = (u.cooldown or 1) >= 1.5
+			local pref = slow and { Majestic = 3, Savior = 2, Sovereign = 4 } or { Gambler = 3, Savior = 2, Sovereign = 4 }
+			s += 500 + (pref[c.trait] or 0) * 50
+		elseif c.stats then
+			local str, agi = (u.attributes or {}).Strength or 0, (u.attributes or {}).Agility or 0
+			local v = (c.stats.Strength or 0) * (str <= agi and 120 or 100) + (c.stats.Agility or 0) * (agi < str and 120 or 100)
+				+ (c.stats.Luck or 0) * 60 + (c.stats.Intelligence or 0) * 40
+			s += 300 + v
+		elseif c.effect then
+			s += 200 + (GOOD_EFFECT[c.effect] or 0) * 30
+		end
+		return s
+	end
+
+	local function bestIndex(list, score)
+		local bi, bs
+		for i, v in ipairs(list) do
+			local sc = score(v)
+			if not bs or sc > bs then bi, bs = i, sc end
+		end
+		return bi
+	end
+
+	local lastMove, lastAct, votedAt, usedUid, moves, swapFor, swapAt = {}, 0, -1, {}, 0, nil, 0
+	local function busy() return os.clock() - lastAct < 0.35 or (waitingAt and os.clock() - waitingAt < 2) end
+	local function did(msg) lastAct = os.clock() frostLog(msg) end
+
+	local function picks(s)
+		for _, u in ipairs(s.units) do
+			if u.options and #u.options > 0 then
+				local i = bestIndex(u.options, function(c) return cardScore(u, c) end)
+				frostAct("Train", u.key, i, u.rank)
+				local c = u.options[i]
+				did("card " .. u.id .. " " .. tostring(c.tier) .. " " .. tostring(c.trait or c.effect or next(c.stats or {})))
+				return true
+			end
+		end
+		if s.options and #s.options > 0 then
+			local i = bestIndex(s.options, function(b) return rank(BLESS, b) end)
+			frostAct("Choose", i, nil, s.blessed or s.checkpoint)
+			did("blessing " .. tostring(FC.Boosts[s.options[i]] and FC.Boosts[s.options[i]][1]))
+			return true
+		end
+		if s.ballot and #s.ballot > 0 and votedAt ~= s.checkpoint then
+			local i = bestIndex(s.ballot, function(c) return rank(CURSE, FC.Curses[c] and FC.Curses[c][1] or c) end)
+			frostAct("Vote", i, nil, s.checkpoint)
+			votedAt = s.checkpoint
+			did("vote curse " .. tostring(s.ballot[i]))
+			return true
+		end
+	end
+
+	local function shopTick(s)
+		local units, cash = s.units, s.cash
+		local offers = {}
+		for _, o in pairs(s.shop or {}) do if type(o) == "table" and o.uid and not usedUid[o.uid] then table.insert(offers, o) end end
+
+		local ownedIds, lowest = {}, math.huge
+		local carryNow = carryOf(units)
+		for _, u in ipairs(units) do
+			ownedIds[u.id] = true
+			if u ~= carryNow then lowest = math.min(lowest, RARITY[u.rarity] or 1) end
+		end
+		if swapFor and ownedIds[swapFor] then swapFor = nil end
+		local bigUpgrade = false
+		if #units >= s.limit then
+			for _, o in ipairs(offers) do
+				if not ownedIds[o.id] and offerTier(o) >= 4 and offerTier(o) > lowest then bigUpgrade = true end
+			end
+		end
+
+		for _, o in ipairs(bigUpgrade and {} or offers) do
+			for _, u in ipairs(units) do
+				if u.id == o.id and (u.prestige or 1) < FC.MaxPrestige and o.cost > cash and (RARITY[u.rarity] or 1) >= 3 then
+					if not s.locked then
+						frostAct("Lock", true, nil, s.checkpoint)
+						did("lock shop, saving to prestige " .. o.id)
+					end
+					return
+				end
+				if u.id == o.id and (u.prestige or 1) < FC.MaxPrestige and o.cost <= cash then
+					frostAct("Buy", o.uid, u.key, s.checkpoint)
+					usedUid[o.uid] = true
+					did("prestige " .. o.id)
+					return
+				end
+			end
+		end
+
+		table.sort(offers, function(a, b) return offerScore(a) > offerScore(b) end)
+		local best = offers[1]
+		local front = frontProgress() or 12
+		if #units < s.limit then
+			local have = {}
+			for _, u in ipairs(units) do have[u.id] = true end
+			if swapFor and os.clock() - swapAt < 40 then
+				for _, o in ipairs(offers) do
+					if o.id == swapFor then
+						if o.cost > cash then return end
+						local near, dir = pointAt(front + 3)
+						local spot = freeSpot(near, dir)
+						if not spot then return end
+						frostAct("Buy", o.uid, spot, s.checkpoint)
+						did("buy " .. o.id .. " $" .. o.cost)
+						return
+					end
+				end
+			end
+			swapFor = nil
+			for _, o in ipairs(offers) do
+				if o.cost <= cash and not have[o.id] then
+					local near, dir = pointAt(front + 3)
+					local spot = freeSpot(near, dir)
+					if spot then
+						frostAct("Buy", o.uid, spot, s.checkpoint)
+						usedUid[o.uid] = true
+						did("buy " .. o.id .. " $" .. o.cost)
+						return
+					end
+				end
+			end
+			return
+		end
+
+		local carry = carryOf(units)
+		local worst
+		for _, u in ipairs(units) do
+			if (u ~= carry or #units == 1) and (not worst or unitScore(u) < unitScore(worst)) then worst = u end
+		end
+		local top = 0
+		for _, u in ipairs(units) do top = math.max(top, RARITY[u.rarity] or u.tier or 1) end
+		local owned = false
+		for _, u in ipairs(units) do if best and u.id == best.id then owned = true end end
+		local upgrade = best and worst and not owned and offerTier(best) > (RARITY[worst.rarity] or worst.tier or 1)
+		local save = upgrade and (offerTier(best) > top or offerTier(best) >= 3)
+		if upgrade and (save or cash + (worst.refund or 0) >= best.cost) then
+			if cash + (worst.refund or 0) >= best.cost then
+				frostAct("Sell", worst.key, nil, s.checkpoint)
+				swapFor, swapAt = best.id, os.clock()
+				did("sell " .. worst.id .. " for " .. best.id)
+				return
+			elseif not s.locked then
+				frostAct("Lock", true, nil, s.checkpoint)
+				did("lock shop, saving for " .. best.id)
+				return
+			end
+			return
+		end
+		if s.locked then frostAct("Lock", false, nil, s.checkpoint) did("unlock shop") return end
+
+		if carry and carry.price and carry.price > 0 and carry.price <= cash then
+			frostAct("Forge", carry.key, nil, s.checkpoint)
+			did("level carry " .. carry.id .. " $" .. carry.price)
+			return
+		end
+		local cheapest
+		for _, u in ipairs(units) do
+			if u.price and u.price > 0 and u.price <= cash and (not cheapest or u.price < cheapest.price) then cheapest = u end
+		end
+		if cheapest and cheapest.price <= math.max(60, cash * 0.5) then
+			frostAct("Forge", cheapest.key, nil, s.checkpoint)
+			did("level " .. cheapest.id .. " $" .. cheapest.price)
+			return
+		end
+		if cash >= FC.XPPrice + 100 and FC.Levels[s.level + 1] then
+			frostAct("BuyXP", nil, nil, s.checkpoint)
+			did("buy xp, level " .. s.level)
+			return
+		end
+		if cash >= FC.RefreshPrice + 400 then
+			frostAct("Refresh", nil, nil, s.checkpoint)
+			did("refresh shop")
+		end
+	end
+
+	local function moveTick(s)
+		local front = frontProgress()
+		if not front then return end
+		local list = {}
+		for _, u in ipairs(s.units) do table.insert(list, u) end
+		table.sort(list, function(a, b) return (a.range or 10) < (b.range or 10) end)
+		for i, u in ipairs(list) do
+			local cur = towerPos(u.key)
+			if cur and os.clock() - (lastMove[u.key] or 0) > 0.8 then
+				local lead = math.min((u.range or 10) * 0.4, 5)
+				local near, dir = pointAt(front + lead - (i - 1) * 4.5)
+				if ((cur - near) * Vector3.new(1, 0, 1)).Magnitude > (u.range or 10) * 0.6 then
+					local spot = freeSpot(near, dir, u.key)
+					if spot then
+						frostAct("Move", u.key, spot, s.checkpoint)
+						lastMove[u.key] = os.clock()
+					end
+				end
+			end
+		end
+	end
+
+	frostTick = function()
+		A = A or RS:FindFirstChild("FrostvaleAction")
+		if not A then status = "Frostvale: loading the run" return end
+		FC = FC or require(RS:WaitForChild("FrostvaleConfig"))
+		if not conn then
+			conn = A.OnClientEvent:Connect(function(s)
+				state = s
+				if waitingAt and stateSig(s) ~= waitSig then waitingAt = nil end
+			end)
+			gameCall(function() G.OnNetworkEvent("Gameover", function() runOver = true end) end)
+			A:FireServer("Sync", nil, nil, 0)
+		end
+		if runOver or isGameOver() then
+			status = "Frostvale: run over, going back to the lobby"
+			if os.clock() - (lastLeave or 0) > 3 then
+				lastLeave = os.clock()
+				fire("PlayerVoteReturn")
+			end
+			return
+		end
+		if workspace:FindFirstChild("Map") ~= loadedMap and not loadPath() then status = "Frostvale: loading the map" return end
+		local vote = gameCall(function() return G.root.matchStartActive and G.root.matchStartVoteId end)
+		if vote and votedStart ~= vote then votedStart = vote fire("PlayerVoteToStartMatch", vote) end
+		local s = state
+		if not s then status = "Frostvale: waiting for the run" return end
+		status = string.format("Frostvale wave %d  ·  %d/%d units  ·  $%d", s.wave or 0, #s.units, s.limit or 0, s.cash or 0)
+		moveTick(s)
+		if busy() then return end
+		if picks(s) then return end
+		shopTick(s)
+	end
 end
 
 local claimSent = {}
@@ -891,7 +1267,7 @@ local function claimTick()
 	end
 	try(function()
 		local gm = G.GiftManager
-		local tr = gm:GetPrimaryTrack()
+		local tr = gm and gm:GetPrimaryTrack()
 		if not tr then return end
 		local id = tr.Config.TrackId
 		if gm:CanClaim(data, tr) then claimOnce("gift" .. id, "Daily gift", "PlayerClaimGift", id) end
@@ -901,7 +1277,7 @@ local function claimTick()
 	end)
 	try(function()
 		local am = G.AttendanceManager
-		local tr = am:GetActiveTrack()
+		local tr = am and am:GetActiveTrack()
 		if not tr then return end
 		for i = 1, tr:GetTierCount() do
 			if am:CanClaimTier(data, tr, i) then claimOnce("att" .. i, "Attendance reward " .. i, "PlayerClaimAttendanceTier", i) end
@@ -909,7 +1285,7 @@ local function claimTick()
 	end)
 	try(function()
 		local cm = G.CalendarManager
-		local tr = cm:GetActiveTrack()
+		local tr = cm and cm:GetActiveTrack()
 		if not tr then return end
 		for d = 1, tr:GetDayCount() do
 			if cm:CanClaimDay(data, tr, d) then claimOnce("cal" .. d, "Calendar day " .. d, "PlayerClaimCalendarReward", d) end
@@ -1000,11 +1376,16 @@ end
 
 local function step()
 	if not cfg.enabled then status = "Paused" return end
+	if G.gamemode == "ChristmasRun" then
+		if cfg.frostvale then frostTick() else status = "Frostvale: turn on Auto Frostvale in Christmas" end
+		return
+	end
 	if not inMatch() then
 		if cfg.autoBounty then bountyLobbyTick()
 		elseif claimBounty() then return
 		elseif cfg.autoDungeon then dungeonLobbyTick()
 		elseif cfg.christmas then christmasTick()
+		elseif cfg.frostvale then frostJoinTick()
 		else status = "In lobby: join a match" end
 		return
 	end
@@ -1554,10 +1935,13 @@ do
 	toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
 	segmented(farm, "Difficulty", nil, "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
 	hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
-	local claim = section(christmasPage, "Auto claim", 2)
+	local frost = section(christmasPage, "Frostvale", 2)
+	toggle(frost, "Auto Frostvale", "Joins Christmas Expedition and plays it for you", "frostvale")
+	hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. The game sends you back to the lobby when the run ends, then it joins again.")
+	local claim = section(christmasPage, "Auto claim", 3)
 	toggle(claim, "Auto claim everything", "Claims every event reward when it is ready", "autoClaim")
 	hint(claim, "In the lobby, every 15 seconds: daily gift and streak rewards, attendance (playtime) rewards, calendar days, quest board quests, battle pass quests and levels, and the daily Christmas Present.")
-	local info = section(christmasPage, "Event", 3)
+	local info = section(christmasPage, "Event", 4)
 	snowL = infoRow(info, "Snowflakes")
 	attendL = infoRow(info, "Playtime today")
 	streakL = infoRow(info, "Gift streak")
@@ -1614,6 +1998,7 @@ do
 	local card = section(settingsPage, "Session", 1)
 	runtimeL = infoRow(card, "Uptime")
 	matchesL = infoRow(card, "Wins / matches")
+	toggle(card, "Anti AFK", "Stops Roblox from kicking you after 20 idle minutes", "antiAfk")
 	button(card, "Reset stats", "normal", function()
 		cfg.stats = { matches = 0, wins = 0 }
 		save()
@@ -1669,6 +2054,15 @@ local function refresh()
 	attendL.Text = tostring(gameCall(function() return math.floor(G.AttendanceManager:GetProgress(G.data, G.AttendanceManager:GetActiveTrack()) / 60) .. " min" end) or "—")
 	streakL.Text = tostring(gameCall(function() local tr = G.GiftManager:GetPrimaryTrack() return G.GiftManager:GetStreak(G.data, tr) .. " / " .. tr:GetMaxStreakDay() end) or "—")
 end
+
+bind(lp.Idled:Connect(function()
+	if not cfg.antiAfk then return end
+	pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
+end))
 
 getgenv().TD_UNLOAD = function()
 	alive = false
