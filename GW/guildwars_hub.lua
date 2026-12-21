@@ -1,4 +1,4 @@
-local VERSION = "1.9.0"
+local VERSION = "1.9.1"
 
 local G = getgenv()
 local TOKEN = {}
@@ -351,11 +351,11 @@ end
 local function refreshFx()
 	for _, cat in ipairs(Cosmetics.categories) do
 		local attr = cat.Attribute
-		local want = cfg.enabled and cfg.fx[cat.id] or nil
+		local want = cfg.fx[cat.id] or nil
 		local now = LP:GetAttribute(attr)
 		if want then
 			if now ~= want then
-				S.realFx[attr] = { now }
+				S.realFx[attr] = S.realFx[attr] or { now }
 				LP:SetAttribute(attr, want)
 			end
 		elseif S.realFx[attr] then
@@ -363,10 +363,11 @@ local function refreshFx()
 			S.realFx[attr] = nil
 		end
 	end
-	if cfg.enabled and not LP:GetAttribute("PassYeuxTueur") then
+	local eyes = cfg.enabled or cfg.fx.Eyes ~= nil
+	if eyes and not LP:GetAttribute("PassYeuxTueur") then
 		S.fakePass = true
 		LP:SetAttribute("PassYeuxTueur", true)
-	elseif not cfg.enabled and S.fakePass then
+	elseif not eyes and S.fakePass then
 		S.fakePass = nil
 		LP:SetAttribute("PassYeuxTueur", nil)
 	end
@@ -955,26 +956,32 @@ gs:Dropdown({ name = "Trazadora de Pago", items = tracerNames, default = table.f
 end })
 gs:Label({ name = "Tu arma se ve y suena como el arma de pago que elijas. Solo lo ves y lo oyes tú. El daño, la munición y el retroceso siguen siendo los de tu arma." })
 
-local killNames, killIds = { NO_GUN }, {}
-for _, effect in ipairs(okCrates and type(Cosmetics.objets) == "table" and Cosmetics.objets.KillFX or {}) do
-	if type(effect) == "table" and effect.id then
-		local name = tostring(effect.name or effect.id)
-		if killIds[name] then name = name .. " (" .. effect.id .. ")" end
-		killIds[name] = effect.id
-		table.insert(killNames, name)
+local fxLabels = { KillFX = "Efecto al Matar", HeadshotFX = "Efecto de Headshot", KillMsg = "Pantalla de Kill", Tracer = "Trazadora", Sky = "Cielo", Eyes = "Ojos" }
+if okCrates and type(Cosmetics.categories) == "table" and type(Cosmetics.objets) == "table" then
+	local fs = skinTab:Section({ name = "Efectos", side = "left" })
+	for _, cat in ipairs(Cosmetics.categories) do
+		local names, ids, current = { NO_GUN }, {}, NO_GUN
+		for _, effect in ipairs(Cosmetics.objets[cat.id] or {}) do
+			if type(effect) == "table" and effect.id then
+				local name = tostring(effect.name or effect.id)
+				if ids[name] then name = name .. " (" .. effect.id .. ")" end
+				ids[name] = effect.id
+				table.insert(names, name)
+				if effect.id == cfg.fx[cat.id] then current = name end
+			end
+		end
+		if #names > 1 then
+			fs:Dropdown({ name = fxLabels[cat.id] or tostring(cat.name or cat.id), items = names, default = current, NoSave = true, Callback = function(v)
+				cfg.fx[cat.id] = ids[v]
+				refreshFx()
+				local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+				if cat.id == "KillFX" and ids[v] and root and firesignal and KillRemote then
+					pcall(firesignal, KillRemote.OnClientEvent, ids[v], root.Position + root.CFrame.LookVector * 8, LP.UserId)
+				end
+			end })
+		end
 	end
-end
-if #killNames > 1 and firesignal and HitRemote and KillRemote then
-	local current = NO_GUN
-	for name, id in pairs(killIds) do if id == cfg.fx.KillFX then current = name end end
-	local ks = skinTab:Section({ name = "Efecto de Kill", side = "left" })
-	ks:Dropdown({ name = "Efecto al Matar", items = killNames, default = current, NoSave = true, Callback = function(v)
-		cfg.fx.KillFX = killIds[v]
-		refreshFx()
-		local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-		if killIds[v] and root then pcall(firesignal, KillRemote.OnClientEvent, killIds[v], root.Position + root.CFrame.LookVector * 8, LP.UserId) end
-	end })
-	ks:Label({ name = "Cada vez que matas a alguien sale este efecto. Al elegir uno lo ves delante de ti. Solo lo ves tú." })
+	fs:Label({ name = "Efectos de kill, headshot, pantalla de kill, trazadora, cielo y ojos. Solo los ves tú. El efecto de kill se ve delante de ti al elegirlo." })
 end
 
 local rs = skinTab:Section({ name = "Restablecer", side = "right" })
@@ -1200,6 +1207,8 @@ function S.Unload()
 	if G.EzeGW == S then G.EzeGW = nil end
 	cfg = table.clone(cfg)
 	cfg.enabled = false
+	cfg.fx = {}
+	pcall(refreshFx)
 	cfg.tracer = ""
 	pcall(refreshTracer)
 	cfg.noSlideCooldown = false
