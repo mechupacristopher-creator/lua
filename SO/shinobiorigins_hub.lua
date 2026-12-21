@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.0.5"
 
 local G = getgenv()
 local TOKEN = {}
@@ -35,19 +35,23 @@ local Dash = need(client, "dash")
 local CM = need(RS, "shared", "config", "combat")
 local Quests = need(RS, "shared", "config", "quests")
 local Progression = need(RS, "shared", "config", "progression")
+local BossConfig = need(RS, "shared", "config", "bosses")
+local SkillTree = need(RS, "shared", "config", "skill_tree")
 pcall(setthreadidentity, 8)
 if G.EzeSOToken ~= TOKEN then return end
 
 local cfg = {
 	autoQuest = false, autoFarm = false, bossFarm = false, bossName = "Any",
 	farmDist = 3, travelSpeed = 55, retreat = false, retreatPct = 30,
+	fromAbove = false, aboveHeight = 5, farmJutsu = false, hops = false,
 	killAura = false, auraPlayers = false, hitbox = false, hitboxSize = 6,
 	autoJutsu = false, jutsuRange = 60, jutsuPlayers = false,
-	silent = false, silentPlayers = true, silentNpcs = true, silentFov = 200,
+	silent = false, silentPlayers = true, silentNpcs = true, silentFov = 200, silentMode = "Nearest Enemy",
 	aimlock = false, aimlockFov = 200,
 	autoBlock = false, autoDash = false, reactRange = 10,
 	autoChakra = false, chakraPct = 40,
 	autoStats = false, statName = "strength",
+	autoTree = false, treeBranch = "Any",
 	walkSpeed = false, walkValue = 28, jump = false, jumpValue = 70, noclip = false,
 	espPlayers = false, espBosses = false, espItems = false,
 	antiAfk = true,
@@ -63,7 +67,7 @@ if type(prev) == "table" then
 	end
 end
 
-local S = { conns = {}, cfg = cfg, status = "Idle", esp = {} }
+local S = { conns = {}, cfg = cfg, status = "Idle", esp = {}, bossIds = {} }
 G.EzeSO = S
 local function alive() return G.EzeSO == S end
 local function conn(c) table.insert(S.conns, c) return c end
@@ -112,7 +116,8 @@ local function bosses(myChar)
 	local folder = workspace:FindFirstChild("bosses")
 	if not folder then return list end
 	for _, m in ipairs(folder:GetChildren()) do
-		if (cfg.bossName == "Any" or m.Name == cfg.bossName) and hittable(m, myChar) then table.insert(list, m) end
+		local wanted = cfg.bossName == "Any" or m.Name == cfg.bossName or S.bossIds[m:GetAttribute("boss") or ""] == cfg.bossName
+		if wanted and hittable(m, myChar) then table.insert(list, m) end
 	end
 	return list
 end
@@ -202,7 +207,15 @@ local function travelTo(getPos, stopDist, stillOn)
 			break
 		end
 		local dt = RunService.Heartbeat:Wait()
+		local now = os.clock()
+		S.budget = math.min(160, (S.budget or 0) + (now - (S.budgetAt or now)) * 75)
+		S.budgetAt = now
 		local step = math.min(flat.Magnitude - stopDist + 0.1, math.clamp(cfg.travelSpeed, 16, 85) * dt)
+		if cfg.hops then
+			if S.budget < 1 then continue end
+			step = math.min(flat.Magnitude - stopDist + 0.1, S.budget)
+			S.budget -= step
+		end
 		placeAt(root.Position + flat.Unit * step, goal, flat.Magnitude < 30 and goal.Y or nil)
 	end
 	S.traveling = false
@@ -226,10 +239,12 @@ local origHitbox = G.EzeSOOrigHitbox
 CM.targets_in_hitbox = function(myChar, root, style, move, ...)
 	local list = origHitbox(myChar, root, style, move, ...)
 	local s = G.EzeSO
-	if not s or not s.cfg.hitbox or myChar ~= LP.Character or typeof(root) ~= "Instance" then return list end
+	local above = s and s.cfg.fromAbove and s.aimTarget
+	if not s or not (s.cfg.hitbox or above) or myChar ~= LP.Character or typeof(root) ~= "Instance" then return list end
 	local seen = {}
 	for _, m in ipairs(list) do seen[m] = true end
-	local reach = math.clamp(s.cfg.hitboxSize, 4, 7)
+	local reach = math.clamp(s.cfg.hitbox and s.cfg.hitboxSize or 4, 4, 7)
+	if above then reach = math.min(math.max(reach, s.cfg.aboveHeight + 1), 7) end
 	for _, m in ipairs(fighters(myChar, s.cfg.auraPlayers, true)) do
 		if #list >= 8 then break end
 		local r = rootOf(m)
@@ -270,6 +285,19 @@ local function react(model)
 	end
 end
 
+G.EzeSOOrigUse = G.EzeSOOrigUse or St.use_skill
+local origUse = G.EzeSOOrigUse
+St.use_skill = function(id, ...)
+	local s = G.EzeSO
+	local r = s and s.aimTarget and rootOf(s.aimTarget)
+	local _, root = me()
+	if r and root then
+		local flat = Vector3.new(r.Position.X, root.Position.Y, r.Position.Z)
+		if (flat - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, flat) end
+	end
+	return origUse(id, ...)
+end
+
 G.EzeSOOrigSwing = G.EzeSOOrigSwing or CombatFx.swing
 local origSwing = G.EzeSOOrigSwing
 CombatFx.swing = function(character, ...)
@@ -297,7 +325,7 @@ local function castJutsus(target)
 	S.jutsuBusy = true
 	for slot = 1, 9 do
 		local sk = skills[slot]
-		if type(sk) == "table" and sk.id and rootOf(target) and alive() and cfg.autoJutsu then
+		if type(sk) == "table" and sk.id and rootOf(target) and alive() and (cfg.autoJutsu or cfg.farmJutsu) then
 			local okc, left = pcall(St.cooldown_left, sk.id)
 			if okc and type(left) == "number" and left <= 0 then
 				S.aimTarget = target
@@ -361,11 +389,17 @@ local function fight(target, stillOn)
 		else
 			S.status = "Fighting " .. target.Name
 			if not casting() then
-				local back = r.CFrame.LookVector * -cfg.farmDist
-				placeAt(r.Position + back, r.Position, r.Position.Y)
+				if cfg.fromAbove then
+					local p = r.Position + Vector3.new(0, math.clamp(cfg.aboveHeight, 4, 6), 0) - r.CFrame.LookVector * 0.5
+					root.CFrame = CFrame.lookAt(p, Vector3.new(r.Position.X, p.Y, r.Position.Z))
+					root.AssemblyLinearVelocity = Vector3.zero
+				else
+					local back = r.CFrame.LookVector * -cfg.farmDist
+					placeAt(r.Position + back, r.Position, r.Position.Y)
+				end
 			end
 			swing(target)
-			if cfg.autoJutsu then task.spawn(castJutsus, target) end
+			if cfg.autoJutsu or cfg.farmJutsu then task.spawn(castJutsus, target) end
 		end
 		RunService.Heartbeat:Wait()
 	end
@@ -506,6 +540,26 @@ task.spawn(function()
 					end
 				end
 			end
+			if cfg.autoTree and SkillTree then
+				local p = St.profile()
+				if p and (p.skill_points or 0) > 0 then
+					local ranks = {}
+					for _, e in ipairs(p.skill_nodes or {}) do ranks[e.id] = e.rank end
+					local pick
+					for _, n in ipairs(SkillTree.NODES) do
+						local branchOk = (cfg.treeBranch == "Any" and (n.branch == "taijutsu" or n.branch == "ninjutsu" or n.branch == "chakra")) or n.branch == string.lower(cfg.treeBranch)
+						if branchOk and (ranks[n.id] or 0) < n.max_rank and n.cost <= p.skill_points
+							and SkillTree.unlocked(ranks, n) and SkillTree.level_missing(n, p.level or 1) == 0
+							and (not pick or n.row < pick.row or (n.row == pick.row and n.cost < pick.cost)) then
+							pick = n
+						end
+					end
+					if pick then
+						St.send.skill_unlock(pick.id)
+						task.wait(1.5)
+					end
+				end
+			end
 		end)
 		task.wait(0.1)
 	end
@@ -514,7 +568,12 @@ end)
 conn(RunService.RenderStepped:Connect(function()
 	if not farmOn() then
 		if cfg.silent then
-			S.aimTarget = cursorTarget(cfg.silentPlayers, cfg.silentNpcs, cfg.silentFov)
+			if cfg.silentMode == "Nearest Enemy" then
+				local myChar, root = me()
+				S.aimTarget = myChar and nearest(fighters(myChar, cfg.silentPlayers, cfg.silentNpcs), root.Position, cfg.jutsuRange) or nil
+			else
+				S.aimTarget = cursorTarget(cfg.silentPlayers, cfg.silentNpcs, cfg.silentFov)
+			end
 		elseif not cfg.autoJutsu then
 			S.aimTarget = nil
 		end
@@ -643,8 +702,16 @@ local function dropdown(sec, name, key, items)
 end
 
 local bossNames = { "Any" }
+for _, b in ipairs(BossConfig and BossConfig.LIST or {}) do
+	if type(b) == "table" and b.name and not table.find(bossNames, b.name) then
+		table.insert(bossNames, b.name)
+		if b.id then S.bossIds[b.id] = b.name end
+	end
+end
 if workspace:FindFirstChild("bosses") then
-	for _, m in ipairs(workspace.bosses:GetChildren()) do table.insert(bossNames, m.Name) end
+	for _, m in ipairs(workspace.bosses:GetChildren()) do
+		if not table.find(bossNames, m.Name) then table.insert(bossNames, m.Name) end
+	end
 end
 if not table.find(bossNames, cfg.bossName) then cfg.bossName = "Any" end
 
@@ -662,13 +729,21 @@ dropdown(fb, "Boss", "bossName", bossNames)
 fb:Label({ name = "Bosses hit hard. Use it once your level is close to the boss." })
 local fs = farmTab:Section({ name = "Farm Settings", side = "right" })
 slider(fs, "Distance Behind Target", "farmDist", 2, 5, 1)
+toggle(fs, "Attack From Above", "fromAbove")
+slider(fs, "Height Above Target", "aboveHeight", 4, 6, 1)
+toggle(fs, "Use Jutsus While Farming", "farmJutsu")
+fs:Label({ name = "Attack From Above floats over the target and slams down. You still hit just as hard, but enemies can still reach you at this height, so it only cuts damage taken a little." })
 slider(fs, "Travel Speed", "travelSpeed", 30, 85)
+toggle(fs, "Teleport Hops", "hops")
 toggle(fs, "Retreat When Low HP", "retreat")
 slider(fs, "Retreat Below HP %", "retreatPct", 10, 70)
-fs:Label({ name = "The game checks how fast you move. Keep Travel Speed under 85. Retreat walks away from the fight and waits until you heal." })
+fs:Label({ name = "The game checks how fast you move. Keep Travel Speed under 85. Teleport Hops jumps up to 160 studs at once, then waits for the game's movement limit to refill. Retreat walks away from the fight and waits until you heal." })
 local fl = farmTab:Section({ name = "Level Up", side = "right" })
 toggle(fl, "Auto Stats", "autoStats")
 dropdown(fl, "Stat", "statName", { "strength", "power", "defense", "stamina", "weapon" })
+toggle(fl, "Auto Skill Tree", "autoTree")
+dropdown(fl, "Skill Tree Branch", "treeBranch", { "Any", "Taijutsu", "Ninjutsu", "Chakra" })
+fl:Label({ name = "Spends skill points on the closest open node in the branch you pick. Any splits them between Taijutsu, Ninjutsu and Chakra. Kuromu and bloodline nodes are left for you." })
 toggle(fl, "Auto Chakra", "autoChakra")
 slider(fl, "Charge Below %", "chakraPct", 10, 90)
 fl:Label({ name = "Auto Chakra charges when no enemy is close and you stand still." })
@@ -688,11 +763,12 @@ jt:Label({ name = "Casts your equipped jutsus at the target as soon as their coo
 local sa = combatTab:Section({ name = "Aim", side = "right" })
 toggle(sa, "Silent Aim (Jutsus)", "silent")
 toggle(sa, "Aimlock (Camera)", "aimlock")
+dropdown(sa, "Silent Aim Target", "silentMode", { "Nearest Enemy", "Closest To Cursor" })
 slider(sa, "Silent Aim FOV", "silentFov", 30, 800)
 slider(sa, "Aimlock FOV", "aimlockFov", 30, 800)
 toggle(sa, "Target Players", "silentPlayers")
 toggle(sa, "Target NPCs", "silentNpcs")
-sa:Label({ name = "Silent Aim sends your jutsus at the enemy closest to your cursor." })
+sa:Label({ name = "Silent Aim sends your jutsus at the nearest enemy in Jutsu Range, or the one closest to your cursor, and turns you to face it when you cast." })
 local df = combatTab:Section({ name = "Defense", side = "right" })
 toggle(df, "Auto Block", "autoBlock")
 toggle(df, "Auto Dash", "autoDash")
@@ -731,6 +807,7 @@ function S.Unload()
 	if G.EzeSOOrigHitbox then CM.targets_in_hitbox = G.EzeSOOrigHitbox end
 	if G.EzeSOOrigPoint then Aim.point = G.EzeSOOrigPoint end
 	if G.EzeSOOrigSwing then CombatFx.swing = G.EzeSOOrigSwing end
+	if G.EzeSOOrigUse then St.use_skill = G.EzeSOOrigUse end
 	pcall(Chakra.hold, false)
 	clearEsp(true)
 	local myChar = LP.Character
