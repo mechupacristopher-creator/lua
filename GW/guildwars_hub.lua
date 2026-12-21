@@ -1,4 +1,4 @@
-local VERSION = "1.8.2"
+local VERSION = "1.9.0"
 
 local G = getgenv()
 local TOKEN = {}
@@ -493,7 +493,7 @@ end
 
 if canUnlock and firesignal and HitRemote and KillRemote then
 	table.insert(S.conns, HitRemote.OnClientEvent:Connect(function(hit)
-		local effect = cfg.enabled and cfg.fx.KillFX
+		local effect = cfg.fx.KillFX
 		if effect and type(hit) == "table" and hit.Killed and typeof(hit.HitPos) == "Vector3" then
 			pcall(firesignal, KillRemote.OnClientEvent, effect, hit.HitPos, LP.UserId)
 		end
@@ -613,6 +613,18 @@ local function takeOff()
 	worn.items, worn.hidden, worn.char, worn.id = {}, {}, nil, nil
 end
 
+local function bodyFit(char)
+	for _, acc in ipairs(char:GetChildren()) do
+		local handle = acc:IsA("Accessory") and not acc:GetAttribute("EzeOutfit") and acc:FindFirstChild("Handle")
+		local original = handle and handle:FindFirstChild("OriginalSize")
+		if original and original:IsA("Vector3Value") and not handle:FindFirstChildOfClass("WrapLayer") and original.Value.Magnitude > 0 then
+			local ratio = handle.Size / original.Value
+			if ratio.Magnitude > 0.3 and ratio.Magnitude < 3 then return ratio end
+		end
+	end
+	return Vector3.one
+end
+
 local function putOn(char, id)
 	worn.removed = worn.removed or {}
 	local hum, head = char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("Head")
@@ -620,6 +632,7 @@ local function putOn(char, id)
 	local item = Outfits.objets[tonumber(id)]
 	local parts = outfitParts(id)
 	if #parts == 0 then return end
+	local fit = bodyFit(char)
 	for _, acc in ipairs(char:GetChildren()) do
 		local handle = acc:IsA("Accessory") and acc:FindFirstChild("Handle")
 		if handle and handle:IsA("BasePart") and handle:FindFirstChildOfClass("WrapLayer") and not acc:GetAttribute("EzeOutfit") then
@@ -642,6 +655,14 @@ local function putOn(char, id)
 			if handle and part.offset then
 				for _, att in ipairs(handle:GetChildren()) do
 					if att:IsA("Attachment") then att.Position -= part.offset end
+				end
+			end
+			if handle and fit ~= Vector3.one and not handle:FindFirstChildOfClass("WrapLayer") then
+				local mesh = handle:FindFirstChildOfClass("SpecialMesh")
+				if mesh then mesh.Scale *= fit end
+				if handle:IsA("MeshPart") or not mesh then handle.Size *= fit end
+				for _, att in ipairs(handle:GetChildren()) do
+					if att:IsA("Attachment") then att.Position *= fit end
 				end
 			end
 			if handle then handle.CanCollide, handle.CanQuery, handle.CanTouch, handle.Massless = false, false, false, true end
@@ -933,6 +954,28 @@ gs:Dropdown({ name = "Trazadora de Pago", items = tracerNames, default = table.f
 	safeRefresh()
 end })
 gs:Label({ name = "Tu arma se ve y suena como el arma de pago que elijas. Solo lo ves y lo oyes tú. El daño, la munición y el retroceso siguen siendo los de tu arma." })
+
+local killNames, killIds = { NO_GUN }, {}
+for _, effect in ipairs(okCrates and type(Cosmetics.objets) == "table" and Cosmetics.objets.KillFX or {}) do
+	if type(effect) == "table" and effect.id then
+		local name = tostring(effect.name or effect.id)
+		if killIds[name] then name = name .. " (" .. effect.id .. ")" end
+		killIds[name] = effect.id
+		table.insert(killNames, name)
+	end
+end
+if #killNames > 1 and firesignal and HitRemote and KillRemote then
+	local current = NO_GUN
+	for name, id in pairs(killIds) do if id == cfg.fx.KillFX then current = name end end
+	local ks = skinTab:Section({ name = "Efecto de Kill", side = "left" })
+	ks:Dropdown({ name = "Efecto al Matar", items = killNames, default = current, NoSave = true, Callback = function(v)
+		cfg.fx.KillFX = killIds[v]
+		refreshFx()
+		local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+		if killIds[v] and root then pcall(firesignal, KillRemote.OnClientEvent, killIds[v], root.Position + root.CFrame.LookVector * 8, LP.UserId) end
+	end })
+	ks:Label({ name = "Cada vez que matas a alguien sale este efecto. Al elegir uno lo ves delante de ti. Solo lo ves tú." })
+end
 
 local rs = skinTab:Section({ name = "Restablecer", side = "right" })
 rs:Button({ name = "Restablecer Todo", Callback = function()
