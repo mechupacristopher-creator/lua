@@ -425,8 +425,36 @@ local function saveRecording()
 	return #clean
 end
 
+local function pathAt(s)
+	local pos = Vector3.new(s.pos[1], s.pos[2], s.pos[3])
+	local function near(p) return ((p - pos) * Vector3.new(1, 0, 1)).Magnitude < 1.5 end
+	for _, m in ipairs(myPhantoms()) do
+		if m:GetAttribute("TowerId") == s.id and m:GetAttribute("SelectedPath") and near(m:GetPivot().Position) then return m:GetAttribute("SelectedPath") end
+	end
+	for _, e in pairs(myTowers()) do
+		if e.id == s.id and e.SelectedPath and typeof(e.placementPoint) == "CFrame" and near(e.placementPoint.Position) then return e.SelectedPath end
+	end
+end
+
+local askStep
+local function recordPaths()
+	local changed = false
+	for _, s in ipairs(recording and recSteps or {}) do
+		if s.t == "place" and not s.failed and not s.path then
+			s.path = pathAt(s)
+			changed = changed or s.path ~= nil
+		end
+	end
+	if changed then saveRecording() end
+	if askStep then
+		askStep.path = pathAt(askStep)
+		if askStep.path then askStep = nil save() end
+	end
+end
+
 local function stopRecording()
 	if not recording then return end
+	recordPaths()
 	recording = false
 	local n = saveRecording()
 	notify("Recording saved", n .. " steps for this map")
@@ -651,52 +679,80 @@ end
 local function pathsOf(cls) return gameCall(function() return type(cls.UpgradePaths) == "table" and #cls.UpgradePaths > 0 and cls.UpgradePaths or nil end) end
 local function classOf(classId) return classId and gameCall(function() return G.Item:FromId(classId) end) end
 
-local function pathSubject(ents)
-	for _, m in ipairs(myPhantoms()) do
-		local cls = not m:GetAttribute("SelectedPath") and classOf(m:GetAttribute("ClassId"))
-		if cls and pathsOf(cls) then return m:GetAttribute("ClassId"), cls end
-	end
-	for _, e in pairs(ents) do
-		if type(e) == "table" and e.ownerId == lp.UserId and not e.SelectedPath then
-			local cls = classOf(e.classId)
-			if cls and pathsOf(cls) then return e.classId, cls end
+local function flatDist(a, b) return ((a - b) * Vector3.new(1, 0, 1)).Magnitude end
+local function recordedPath(id, pos)
+	if cfg.mode ~= "recorded" then return end
+	local steps = cfg.recordings[mapKey()] or {}
+	local best, bestD
+	for i = 1, math.min(replay.i, #steps) do
+		local s = steps[i]
+		local t = s.t == "place" and stepTower(s)
+		if t and t.id == id then
+			local d = flatDist(Vector3.new(s.pos[1], s.pos[2], s.pos[3]), pos)
+			if d < 13 and (not bestD or d <= bestD) then best, bestD = s.path, d end
 		end
 	end
+	return best
 end
 
-local lastPathPress, lastPathNote = 0, nil
+local lastPathPress, pathNoted = 0, {}
 local function pathTick()
-	if not cfg.autoPath then return end
-	local sel = gameCall(function() return G.mainGui:FindFirstChild("UpgradePathSelection", true) end)
-	if not (sel and sel.Visible) then lastPathNote = nil return end
-	if os.clock() - lastPathPress < 1 then return end
-	lastPathPress = os.clock()
+	if recording or os.clock() - lastPathPress < 1 then return end
 	local ents = findEntities() or {}
-	local classId, cls = pathSubject(ents)
-	local paths = cls and pathsOf(cls)
-	local name = cls and unitName(cls)
-	local want = name and cfg["path_" .. name] or 1
-	local function taken(i)
-		if not (paths and paths[i] and paths[i].IsUnique) then return false end
+	local folder = workspace:FindFirstChild("PhantomTowers")
+	local function taken(classId, paths, i)
+		if not paths[i].IsUnique then return false end
 		for _, o in pairs(ents) do
-			if type(o) == "table" and o.classId == classId and o.SelectedPath == i then return true end
+			if type(o) == "table" and o.classId == classId and o.SelectedPath == i and typeof(o.model) == "Instance" and o.model.Parent then return true end
 		end
-		local folder = workspace:FindFirstChild("PhantomTowers")
 		for _, o in ipairs(folder and folder:GetChildren() or {}) do
 			if o:GetAttribute("ClassId") == classId and o:GetAttribute("SelectedPath") == i then return true end
 		end
 		return false
 	end
-	local pick = want
-	if taken(want) then pick = want == 1 and 2 or 1 end
-	local frame = sel:FindFirstChild("Frame")
-	local b = frame and frame:FindFirstChild(tostring(pick))
-	if b and b.Visible then
-		press(b.Activated)
-		local note = tostring(name) .. pick
-		if note ~= lastPathNote then
-			lastPathNote = note
-			notify("Path", string.format("%s → Path %d%s", name or "Unit", pick, pick ~= want and " (Path " .. want .. " is unique and taken)" or ""))
+	local function choose(id, classId, pos)
+		local cls = classOf(classId)
+		local paths = cls and pathsOf(cls)
+		if not paths then return end
+		if askStep and askStep.id == id and flatDist(Vector3.new(askStep.pos[1], askStep.pos[2], askStep.pos[3]), pos) < 1.5 then return end
+		local name = unitName(cls)
+		local want = recordedPath(id, pos) or (cfg.autoPath and (cfg["path_" .. name] or 1))
+		if not want then return end
+		if paths[want] and not taken(classId, paths, want) then return want, want, name end
+		for i = 1, #paths do if not taken(classId, paths, i) then return i, want, name end end
+	end
+	local function note(key, pick, want, name)
+		lastPathPress = os.clock()
+		if pathNoted[key] then return end
+		pathNoted[key] = true
+		notify("Path", string.format("%s → Path %d%s", name, pick, pick ~= want and " (Path " .. want .. " is unique and taken)" or ""))
+	end
+	for _, m in ipairs(myPhantoms()) do
+		if not m:GetAttribute("SelectedPath") then
+			local pick, want, name = choose(m:GetAttribute("TowerId"), m:GetAttribute("ClassId"), m:GetPivot().Position)
+			if pick then
+				gameCall(function() G.Network.PlayerSelectPhantomPath:Fire(m, pick) end)
+				note(m, pick, want, name)
+				return
+			end
+		end
+	end
+	for eid, e in pairs(myTowers()) do
+		if not e.SelectedPath and typeof(e.placementPoint) == "CFrame" then
+			local pick, want, name = choose(e.id, e.classId, e.placementPoint.Position)
+			if pick then
+				gameCall(function()
+					local sel = G.mainGui:FindFirstChild("UpgradePathSelection", true)
+					if not (sel and sel.Visible) then return end
+					sel.Visible = false
+					G.mainGui.HUD.Visible = true
+					G.mainGui.MainFrames.Visible = true
+					G.screenShadowGui.Left.Visible = true
+				end)
+				gameCall(function() G.Network.PlayerUpgradeTower:Fire(eid, pick) end)
+				note(eid, pick, want, name)
+				return
+			end
 		end
 	end
 end
@@ -1403,6 +1459,7 @@ local function step()
 	end
 
 	if recording and mapKey() ~= recKey then stopRecording() end
+	recordPaths()
 	if isGameOver() then
 		stopRecording()
 
@@ -1672,10 +1729,12 @@ local function buildUnits()
 			any = true
 			local key = "path_" .. unitName(t)
 			cfg[key] = cfg[key] or cfg.pathPick or 1
-			segmented(pathCard, unitName(t), nil, key, { { 1, "①  Path 1" }, { 2, "②  Path 2" } })
+			local options = {}
+			for i in ipairs(pathsOf(t.Class)) do options[i] = { i, "Path " .. i } end
+			segmented(pathCard, unitName(t), nil, key, options)
 		end
 	end
-	hint(pathCard, any and "Each unit uses its own path. A unique path can only be on one unit per match: if another one already has it, the other path is used."
+	hint(pathCard, any and "Each unit uses its own path. A unique path can only be on one unit per match: if another one already has it, another path is used. Recordings save the path you pick for each unit and use that one instead."
 		or "None of your equipped units has paths. Equip one and press Reload units.")
 end
 buildUnits()
@@ -1693,7 +1752,7 @@ end
 
 do
 	local card = section(recPage, "Record macro", 1)
-	hint(card, "Press Record and play: your placements and sells are saved with their exact position (the game handles upgrades). Saved to disk on every step, so it survives leaving the game.")
+	hint(card, "Press Record and play: your placements, sells and unit paths are saved with their exact position (the game handles upgrades). Saved to disk on every step, so it survives leaving the game.")
 	recState = infoRow(card, "Status")
 	recMap = infoRow(card, "Gamemode")
 	recCount = infoRow(card, "Steps on this map")
@@ -1837,7 +1896,8 @@ onInsertPlace = function(args)
 	if inserting ~= ins then return end
 	inserting = nil
 	local at = math.clamp(ins.at, 1, #steps + 1)
-	table.insert(steps, at, { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 })
+	askStep = { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 }
+	table.insert(steps, at, askStep)
 	for j, st in ipairs(steps) do if j ~= at and st.ref and st.ref >= at then st.ref += 1 end end
 	if ins.key == mapKey() then
 
@@ -1860,7 +1920,9 @@ local function renderSteps()
 	local key = editKey or mapKey()
 	local live = recording and key == recKey
 	local steps = live and recSteps or cfg.recordings[key]
-	local sig = key .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion .. tostring(inMatch())
+	local picked = 0
+	for _, s in ipairs(steps or {}) do picked += s.path or 0 end
+	local sig = key .. ":" .. picked .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion .. tostring(inMatch())
 	if sig == stepsSig then return end
 	stepsSig = sig
 	editTitle.Text = "STEPS · " .. string.upper(recName(key, "")) .. (live and "  (recording)" or "")
@@ -1877,7 +1939,7 @@ local function renderSteps()
 		end
 		local place = s.t == "place"
 		local t = place and stepTower(s)
-		local what = place and string.format("Slot %s · %s", tostring(s.slot or "?"), t and unitName(t) or "empty")
+		local what = place and string.format("Slot %s · %s%s", tostring(s.slot or "?"), t and unitName(t) or "empty", s.path and " · P" .. s.path or "")
 			or s.t == "sell" and ("Sell the one from step " .. tostring(s.ref)) or s.t
 		local active = cfg.mode == "recorded" and not live and key == mapKey() and i == replay.i
 		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = active and C.hover or C.bg, BackgroundTransparency = active and 0 or 1 }, stepsList)
