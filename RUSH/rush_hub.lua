@@ -1,4 +1,4 @@
-local VERSION = "1.5.0"
+local VERSION = "1.5.2"
 
 local G = getgenv and getgenv() or _G
 local TOKEN = {}
@@ -185,7 +185,7 @@ end
 
 local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
 
-local chain = { active = false, state = "ground", steps = 0, since = 0, sign = 1, taps = 0, walls = 0, wallAt = 0, flipAt = 0 }
+local chain = { active = false, state = "ground", steps = 0, hops = {}, since = 0, sign = 1, taps = 0, walls = 0, wallAt = 0, flipAt = 0 }
 
 local function circleAim(dt, yaw, pitch, origin)
 	local eroot = chain.active and cfg.circleLook and chain.target
@@ -849,7 +849,27 @@ end
 local LEAP_AHEAD = { 0, 20, -20, 40, -40 }
 local LEAP_AROUND = { 0, 20, -20, 40, -40, 65, -65, 90, -90, 120, -120, 150, -150, 180 }
 
-local function findLanding(pos, dir, params, angles)
+local function leapPace(left, rise, speed)
+	if rise <= 0 then return math.min(left / 0.04, 58) end
+	local spare = speed * speed - 2 * workspace.Gravity * rise
+	if speed <= 0 or spare <= 0 then return 6 end
+	local clearIn = (speed - math.sqrt(spare)) / workspace.Gravity
+	return math.min(math.max(left - 4, 0) / math.max(clearIn, 0.02), 58)
+end
+
+local function beenThere(spot)
+	for i = #chain.hops, 1, -1 do
+		local hop = chain.hops[i]
+		if os.clock() - hop.at > 4 then
+			table.remove(chain.hops, i)
+		elseif (hop.pos - spot).Magnitude < 7 then
+			return true
+		end
+	end
+	return false
+end
+
+local function findLanding(pos, dir, params, angles, fresh)
 	local feet = pos.Y - 3
 	for _, deg in ipairs(angles) do
 		local try = spin(dir, deg)
@@ -867,6 +887,7 @@ local function findLanding(pos, dir, params, angles)
 				local high = Vector3.new(0, math.max(rise, 0) + 1.5, 0)
 				if not workspace:Raycast(hit.Position + Vector3.new(0, 0.3, 0), Vector3.new(0, 4.5, 0), params)
 					and not workspace:Spherecast(pos + high, 1.2, try * reach, params)
+					and not (fresh and beenThere(hit.Position))
 					and not workspace:Raycast(pos, Vector3.new(0, 5, 0), params)
 					and not workspace:Spherecast(pos + Vector3.new(0, 5, 0), 1.2, try * reach, params) then
 					return { dir = try, top = hit.Position.Y, gap = 0, up = rise, leap = reach }
@@ -1058,13 +1079,18 @@ local function chainDir(root)
 		open, turned = openDir(root.Position, cfg.circleFlip and spin(ahead, chain.turn) or ahead, params)
 	end
 	if chain.mode ~= "route" and not chain.climb and onFloor(root.Position, params) and not floorBetween(root.Position, open, 6, params) then
-		local spot = findLanding(root.Position, open, params, LEAP_AROUND)
+		local spot = findLanding(root.Position, open, params, LEAP_AHEAD, true)
+		if not spot then
+			chain.drop = 60
+			if not hasFloor(root.Position, open, 9, params) then
+				open, turned = openDir(root.Position, open, params)
+				if not hasFloor(root.Position, open, 9, params) then spot = findLanding(root.Position, open, params, LEAP_AROUND) end
+			end
+		end
 		if spot then
 			chain.wantClimb = spot
 			return spot.dir, switched
 		end
-		chain.drop = 60
-		if not hasFloor(root.Position, open, 9, params) then open, turned = openDir(root.Position, open, params) end
 	end
 	local heading = flat(root.AssemblyLinearVelocity)
 	chain.tight = chain.mode == "route" or (heading.Magnitude > 5 and (clearance(root.Position, heading.Unit, params) < 11 or not hasFloor(root.Position, heading.Unit, LOOK_AHEAD, params)))
@@ -1100,7 +1126,9 @@ S.chain, S.move = chain, move
 local function stopChain()
 	if not chain.active then return end
 	chain.active, chain.target, chain.move, chain.climb, chain.route = false, nil, nil, nil, nil
+	chain.airAt = nil
 	pcall(crouchTap, false)
+	if move.slideFn and debug.getupvalue(move.slideFn, 1) == true and GunModule.cancelSlide then pcall(GunModule.cancelSlide) end
 	setChainState("ground")
 end
 
@@ -1118,7 +1146,8 @@ local function climbStep(c, root, now, sliding, grounded)
 	local over = root.Position.Y - 3 > c.top + 0.3
 	local vel = root.AssemblyLinearVelocity
 	local lost = not over and not c.leap and vel.Y < -12
-	if now - c.at > 3 or lost or (grounded and now - c.at > 0.25) then
+	local there = c.leap and flat(c.goal - root.Position).Magnitude < 2.5 and now - c.at > 0.08
+	if now - c.at > 3 or lost or (grounded and (there or now - c.at > 0.25)) then
 		if not over and not (grounded and root.Position.Y - 3 > c.top - 1) then chain.climbBan = now + 1 end
 		chain.climb = nil
 		return false
@@ -1136,8 +1165,9 @@ local function climbStep(c, root, now, sliding, grounded)
 	if c.leap then
 		local left = flat(c.goal - root.Position)
 		if left.Magnitude > 1 then c.dir = left.Unit end
-		local up = now - c.at < 0.1 and math.max(vel.Y, JUMP_SPEED) or vel.Y
-		pace = math.min(left.Magnitude / math.max(airTime(up, c.top + 3 - root.Position.Y), 0.08), 62)
+		local rise = c.top + 3.3 - root.Position.Y
+		pace = leapPace(left.Magnitude, rise, now - c.at < 0.1 and math.max(vel.Y, JUMP_SPEED) or vel.Y)
+		if left.Magnitude < 2 and rise < 0 then vel = Vector3.new(vel.X, math.min(vel.Y, -45), vel.Z) end
 	end
 	local push = c.dir * pace
 	root.AssemblyLinearVelocity = Vector3.new(push.X, vel.Y, push.Z)
@@ -1163,6 +1193,8 @@ local function chainStep(dt)
 	local now = os.clock()
 	local sliding = debug.getupvalue(slide, 1) == true
 	local grounded = hum.FloorMaterial ~= Enum.Material.Air
+	if not sliding or not grounded or not chain.airAt then chain.airAt = now end
+	local stale = now - chain.airAt > math.max(0.55, cfg.chainSlide + 0.1) and (chain.mode ~= "route" or (chain.goalDist or 0) > 8)
 	local locked = chain.tight or (cfg.circle and cfg.keysWin and chain.lastKeys ~= nil)
 	local alpha = locked and 1 or 1 - math.exp(-dt * 12)
 
@@ -1170,7 +1202,10 @@ local function chainStep(dt)
 	local c = chain.wantClimb
 	if c and grounded and c.gap < (sliding and 9 or 5) then
 		c.at, c.jumps, c.wallAt = now, 0, now
-		if c.leap then c.goal = root.Position + c.dir * c.leap end
+		if c.leap then
+			c.goal = root.Position + c.dir * c.leap
+			table.insert(chain.hops, { pos = root.Position - Vector3.new(0, 3, 0), at = now })
+		end
 		chain.climb = c
 		crouchTap(false)
 		setChainState("air")
@@ -1194,7 +1229,7 @@ local function chainStep(dt)
 			chain.walls = 0
 		end
 		crouchTap(false)
-		if switched and grounded and (chain.mode == "route" or (chain.dodges % cfg.dodgeJump ~= 0)) then
+		if switched and grounded and not stale and (chain.mode == "route" or (chain.dodges % cfg.dodgeJump ~= 0)) then
 			GunModule.cancelSlide()
 			debug.setupvalue(slide, 2, true)
 			debug.setupvalue(slide, 4, 0)
@@ -1212,7 +1247,7 @@ local function chainStep(dt)
 			if turned.Magnitude > 0.05 then debug.setupvalue(slide, 27, turned.Unit * vel.Magnitude) end
 		end
 		local dodging = cfg.circle and cfg.circleFlip
-		if (dodging and (switched or now - chain.since > cfg.dodgeTime * 2)) or (not dodging and now - chain.since >= cfg.chainSlide) then
+		if (stale and grounded) or (dodging and (switched or now - chain.since > cfg.dodgeTime * 2)) or (not dodging and now - chain.since >= cfg.chainSlide) then
 			if grounded then
 				setChainState("air")
 				GunModule.slideJump()
