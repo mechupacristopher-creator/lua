@@ -12,7 +12,7 @@ end
 local function get_ui_parent()
 	local ok, p = pcall(function() return gethui and gethui() end)
 	if ok and p then return p end
-	ok, p = pcall(function() return game:GetService("CoreGui") end)
+	ok, p = pcall(function() local c = game:GetService("CoreGui") c:GetChildren() return c end)
 	if ok and p then return p end
 	return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
 end

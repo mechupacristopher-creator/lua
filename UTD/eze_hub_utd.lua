@@ -1,3 +1,4 @@
+local getgenv = getgenv or function() return _G end
 local instance = {}
 getgenv().TD_INSTANCE = instance
 if getgenv().TD_UNLOAD then pcall(getgenv().TD_UNLOAD) task.wait(0.3) end
@@ -11,8 +12,36 @@ local TweenService = game:GetService("TweenService")
 local lp = Players.LocalPlayer
 local Net = RS:WaitForChild("GenericModules"):WaitForChild("Service"):WaitForChild("Network")
 
-local G = getrenv()._G
-while not (G.data and G.serverType and G.FireNetwork) do task.wait(0.5) G = getrenv()._G end
+local G
+do
+	local function ready(g) return type(g) == "table" and g.data and g.serverType and g.FireNetwork and g or nil end
+	local function find(deep)
+		local ok, g = pcall(function() return ready(getrenv()._G) end)
+		if ok and g then return g end
+		if ready(_G) then return _G end
+		if not deep then return end
+		ok, g = pcall(function()
+			local module = require(Net)
+			for _, f in pairs(type(module) == "table" and module or { module }) do
+				local env = type(f) == "function" and getfenv(f)
+				if env and ready(env._G) then return env._G end
+			end
+		end)
+		return ok and g or nil
+	end
+	local started, told = os.clock(), false
+	G = find()
+	while not G do
+		task.wait(0.5)
+		G = find(os.clock() - started > 10)
+		if not G and not told and os.clock() - started > 40 then
+			told = true
+			pcall(function()
+				game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Eze Hub", Text = "Your executor can't read this game's data (getrenv). Try another executor.", Duration = 15 })
+			end)
+		end
+	end
+end
 if getgenv().TD_INSTANCE ~= instance then return end
 if getgenv().TD_UNLOAD then pcall(getgenv().TD_UNLOAD) task.wait(0.3) end
 
@@ -21,7 +50,7 @@ local connections = {}
 local function bind(c) table.insert(connections, c) return c end
 
 local CFG_FILE = "td_macro_cfg_" .. lp.UserId .. ".json"
-if not isfile(CFG_FILE) and isfile("td_macro_cfg.json") then pcall(writefile, CFG_FILE, readfile("td_macro_cfg.json")) end
+pcall(function() if not isfile(CFG_FILE) and isfile("td_macro_cfg.json") then writefile(CFG_FILE, readfile("td_macro_cfg.json")) end end)
 local cfg = {
 	enabled = true, autoStart = true, autoPlace = true,
 	endAction = "replay",
@@ -63,7 +92,8 @@ if cfg.autoPath == nil then cfg.autoPath = true end
 cfg.stats.wins = cfg.stats.wins or 0
 local function save() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
-local function fixIdentity() if setthreadidentity then pcall(setthreadidentity, 8) end end
+local setIdentity = setthreadidentity or setidentity or set_thread_identity
+local function fixIdentity() if setIdentity then pcall(setIdentity, 8) end end
 local function gameCall(f)
 	local ok, r = pcall(f)
 	fixIdentity()
@@ -153,7 +183,7 @@ local function findEntities()
 	local function scan(f, depth)
 		if type(f) ~= "function" or depth > 3 or seen[f] then return end
 		seen[f] = true
-		local ok, ups = pcall(debug.getupvalues, f)
+		local ok, ups = pcall(getupvalues or debug.getupvalues, f)
 		if not ok then return end
 		for _, u in pairs(ups) do
 			if entities then return end
@@ -383,7 +413,7 @@ end
 
 local function placeTick()
 
-	if not findEntities() then status = "Reading game towers…" return true end
+	if not findEntities() then status = (getupvalues or debug.getupvalues) and "Reading game towers…" or "Your executor can't read placed towers" return true end
 	for _, t in ipairs(placementQueue()) do
 		local cap = math.min(unitCfg(t).cap, limitOf(t))
 		local placed = countPlaced(t.id)
@@ -401,6 +431,7 @@ local function placeTick()
 	return false
 end
 
+local canRecord = false
 local recording, recSteps, entToStep, recKey = false, {}, {}, nil
 
 local inserting, onInsertPlace
@@ -461,6 +492,7 @@ local function stopRecording()
 end
 
 local function startRecording()
+	if not canRecord then notify("Recording", "Your executor can't record placements. Replay and Auto still work.") return end
 	recSteps, entToStep, recording, recKey = {}, {}, true, mapKey()
 	notify("Recording", "Place your units; every step is saved")
 end
@@ -488,18 +520,22 @@ local function recordCall(remote, args)
 end
 
 local oldNamecall
-oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-	if alive and not checkcaller() and getnamecallmethod() == "FireServer"
-		and ((recording and (self == Net.PlayerPlaceTower or self == Net.PlayerSellTower)) or (inserting and self == Net.PlayerPlaceTower)) then
-		local args = { ... }
-		local isRec = recording
-		task.spawn(function()
-			local ok, e = pcall(isRec and recordCall or onInsertPlace, isRec and self or args, args)
-			if not ok then getgenv().TD_LASTERR = "recording: " .. tostring(e) end
+if hookmetamethod and checkcaller and getnamecallmethod then
+	canRecord = pcall(function()
+		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+			if alive and not checkcaller() and getnamecallmethod() == "FireServer"
+				and ((recording and (self == Net.PlayerPlaceTower or self == Net.PlayerSellTower)) or (inserting and self == Net.PlayerPlaceTower)) then
+				local args = { ... }
+				local isRec = recording
+				task.spawn(function()
+					local ok, e = pcall(isRec and recordCall or onInsertPlace, isRec and self or args, args)
+					if not ok then getgenv().TD_LASTERR = "recording: " .. tostring(e) end
+				end)
+			end
+			return oldNamecall(self, ...)
 		end)
-	end
-	return oldNamecall(self, ...)
-end)
+	end)
+end
 
 local replay = { i = 1, ents = {}, tries = 0 }
 
@@ -512,7 +548,7 @@ local function replayTick()
 	local function failed() replay.tries += 1 if replay.tries >= 3 then nextStep() end end
 	local prefix = string.format("Step %d/%d: ", replay.i, #steps)
 
-	if not findEntities() then status = "Reading game towers…" return end
+	if not findEntities() then status = (getupvalues or debug.getupvalues) and "Reading game towers…" or "Your executor can't read placed towers" return end
 	if s.t == "place" then
 		if replay.ents[replay.i] and myTowers()[replay.ents[replay.i]] then nextStep() return end
 		local t = stepTower(s)
@@ -841,7 +877,7 @@ local function dragoAutoTick()
 		local b = slot:FindFirstChild("Button") and slot.Button:FindFirstChild("ToggleAuto")
 		local bg = b and b.Visible and b:FindFirstChild("Background")
 		if bg and bg.BackgroundColor3.G < 0.5 then
-			press(b.Activated, function(f) return tostring(debug.getinfo(f).source):find("ClientTowerManager") ~= nil end)
+			press(b.Activated, function(f) return debug.info(f, "s"):find("ClientTowerManager") ~= nil end)
 		end
 	end
 end
@@ -1499,7 +1535,7 @@ local function step()
 	end
 
 	local recordUnknown = cfg.unknownMap == "record" and not bountyActive()
-	if cfg.mode == "recorded" and recordUnknown and not recording and not cfg.recordings[mapKey()]
+	if cfg.mode == "recorded" and recordUnknown and canRecord and not recording and not cfg.recordings[mapKey()]
 		and (not gameStarted() or wave() <= 1) then
 		startRecording()
 	end
@@ -1525,658 +1561,667 @@ local function step()
 	end
 end
 
-local queue = queue_on_teleport or (syn and syn.queue_on_teleport)
+local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
 
 if queue and not getgenv().TD_QUEUED then
 	getgenv().TD_QUEUED = true
 
-	pcall(queue, 'getgenv().EzeDiscordShown = true if isfile("td_macro.lua") then loadstring(readfile("td_macro.lua"))() else loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/UTD/eze_hub_utd.lua"))() end')
+	pcall(queue, 'getgenv().EzeDiscordShown = true if isfile and isfile("td_macro.lua") then loadstring(readfile("td_macro.lua"))() else loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/UTD/eze_hub_utd.lua"))() end')
 end
 
-local C = {
-	panel = Color3.fromRGB(6, 10, 20), bg = Color3.fromRGB(19, 29, 54), side = Color3.fromRGB(10, 16, 32), card = Color3.fromRGB(13, 21, 40),
-	hover = Color3.fromRGB(30, 45, 80), line = Color3.fromRGB(42, 58, 96),
-	text = Color3.fromRGB(238, 244, 255), sub = Color3.fromRGB(139, 157, 189), mute = Color3.fromRGB(100, 115, 145),
-	accent = Color3.fromRGB(47, 123, 255), accent2 = Color3.fromRGB(79, 209, 255),
-	on = Color3.fromRGB(74, 222, 128), off = Color3.fromRGB(8, 13, 26), red = Color3.fromRGB(239, 68, 90), gold = Color3.fromRGB(245, 190, 80),
-}
-local FONT, BOLD, BLACK = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.GothamBlack
+local function startUi()
+	local C = {
+		panel = Color3.fromRGB(6, 10, 20), bg = Color3.fromRGB(19, 29, 54), side = Color3.fromRGB(10, 16, 32), card = Color3.fromRGB(13, 21, 40),
+		hover = Color3.fromRGB(30, 45, 80), line = Color3.fromRGB(42, 58, 96),
+		text = Color3.fromRGB(238, 244, 255), sub = Color3.fromRGB(139, 157, 189), mute = Color3.fromRGB(100, 115, 145),
+		accent = Color3.fromRGB(47, 123, 255), accent2 = Color3.fromRGB(79, 209, 255),
+		on = Color3.fromRGB(74, 222, 128), off = Color3.fromRGB(8, 13, 26), red = Color3.fromRGB(239, 68, 90), gold = Color3.fromRGB(245, 190, 80),
+	}
+	local FONT, BOLD, BLACK = Enum.Font.Gotham, Enum.Font.GothamBold, Enum.Font.GothamBlack
 
-local function new(class, props, parent)
-	local o = Instance.new(class)
-	for k, v in pairs(props) do o[k] = v end
-	o.Parent = parent
-	return o
-end
-local function round(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
-local function outline(o, color) return new("UIStroke", { Color = color or C.line, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
-local function list(o, gap) return new("UIListLayout", { Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder }, o) end
-local function tween(o, p, t) TweenService:Create(o, TweenInfo.new(t or 0.16, Enum.EasingStyle.Quad), p):Play() end
-local function text(parent, props)
-	local base = { BackgroundTransparency = 1, TextColor3 = C.text, Font = FONT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center }
-	for k, v in pairs(props) do base[k] = v end
-	return new("TextLabel", base, parent)
-end
-local function hoverable(btn, normal)
-	bind(btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = C.hover }) end))
-	bind(btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = normal }) end))
-end
-
-local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
-for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "TDMacro" then o:Destroy() end end
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
-local window = Library:window({ name = "Eze Hub" })
-local screen = guiParent:FindFirstChild("MonolithUI")
-
-local function addTab(name, _, order)
-	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Christmas = "lucide:gift", Settings = "lucide:settings" }
-	return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
-end
-local function clearPage(page)
-	for _, w in ipairs(page.wrappers) do w:Destroy() end
-	table.clear(page.wrappers)
-end
-
-local function section(page, title, order)
-	local card = page.tab:Section({ name = title or "Status", side = "left" }).elements
-	card.LayoutOrder = order or 0
-	table.insert(page.wrappers, card)
-	return card
-end
-
-local function hint(parent, str)
-	return text(parent, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = str, TextSize = 11, TextColor3 = C.sub, TextWrapped = true })
-end
-
-local function toggle(parent, title, desc, key, onChange)
-	local row = new("TextButton", { Size = UDim2.new(1, 0, 0, desc and 44 or 32), BackgroundColor3 = C.bg, Text = "", AutoButtonColor = false }, parent)
-	round(row, 6) outline(row) hoverable(row, C.bg)
-	text(row, { Size = UDim2.new(1, -52, 0, 16), Position = UDim2.fromOffset(10, desc and 6 or 8), Text = title, TextSize = 13 })
-	if desc then text(row, { Size = UDim2.new(1, -52, 0, 14), Position = UDim2.fromOffset(10, 23), Text = desc, TextSize = 11, TextColor3 = C.sub, TextTruncate = Enum.TextTruncate.AtEnd }) end
-	local box = new("Frame", { Size = UDim2.fromOffset(16, 16), Position = UDim2.new(1, -26, 0.5, -8), BackgroundColor3 = C.off }, row)
-	round(box, 4) outline(box)
-	local function render() tween(box, { BackgroundColor3 = cfg[key] and C.accent or C.off }) end
-	bind(row.Activated:Connect(function() cfg[key] = not cfg[key] save() render() if onChange then onChange() end end))
-	render()
-end
-
-local function segmented(parent, title, desc, key, options, onChange)
-	local holder = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, parent)
-	list(holder, 6)
-	text(holder, { Size = UDim2.new(1, 0, 0, 16), Text = title, TextSize = 13 })
-	if desc then hint(holder, desc) end
-	local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.bg }, holder)
-	round(bar, 6) outline(bar)
-	local btns = {}
-	local function render()
-		for k, b in pairs(btns) do
-			local active = cfg[key] == k
-			tween(b, { BackgroundTransparency = active and 0 or 1, TextColor3 = active and C.panel or C.sub })
-		end
+	local function new(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props) do o[k] = v end
+		o.Parent = parent
+		return o
 	end
-	for i, opt in ipairs(options) do
-		local b = new("TextButton", { Size = UDim2.new(1 / #options, -4, 1, -4), Position = UDim2.new((i - 1) / #options, 2, 0, 2), Text = opt[2], Font = BOLD, TextSize = 12, BackgroundColor3 = C.accent, BackgroundTransparency = 1, TextColor3 = C.sub, AutoButtonColor = false }, bar)
-		round(b, 5)
-		btns[opt[1]] = b
-		bind(b.Activated:Connect(function() cfg[key] = opt[1] save() render() if onChange then onChange() end end))
+	local function round(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
+	local function outline(o, color) return new("UIStroke", { Color = color or C.line, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
+	local function list(o, gap) return new("UIListLayout", { Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder }, o) end
+	local function tween(o, p, t) TweenService:Create(o, TweenInfo.new(t or 0.16, Enum.EasingStyle.Quad), p):Play() end
+	local function text(parent, props)
+		local base = { BackgroundTransparency = 1, TextColor3 = C.text, Font = FONT, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center }
+		for k, v in pairs(props) do base[k] = v end
+		return new("TextLabel", base, parent)
 	end
-	render()
-end
-
-local function button(parent, label, style, cb)
-	local colors = { primary = C.accent, danger = C.red, normal = C.bg }
-	local color = colors[style or "normal"]
-	local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = color, Text = label, Font = BOLD, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false }, parent)
-	round(b, 6) outline(b)
-	bind(b.MouseEnter:Connect(function() tween(b, { BackgroundColor3 = color:Lerp(Color3.new(1, 1, 1), 0.1) }) end))
-	bind(b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = color }) end))
-	bind(b.Activated:Connect(cb))
-	return b, function(newColor)
-		if newColor ~= color then color = newColor b.BackgroundColor3 = newColor end
+	local function hoverable(btn, normal)
+		bind(btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = C.hover }) end))
+		bind(btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = normal }) end))
 	end
-end
 
-local function infoRow(parent, label)
-	local row = new("Frame", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
-	text(row, { Size = UDim2.new(0.5, 0, 1, 0), Text = label, TextSize = 12, TextColor3 = C.sub })
-	return text(row, { Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.fromScale(0.5, 0), Text = "—", Font = BOLD, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right })
-end
-
-notify = function(title, body)
-	Library:create_notification({ name = (body and body ~= "") and (title .. " - " .. body) or title, duration = 3.5 })
-end
-
-local panel = addTab("Main", "◉", 1)
-local statusDot, statusLabel, subtitle
-do
-	local card = section(panel, nil, 1)
-	subtitle = text(card, { Size = UDim2.new(1, 0, 0, 14), Text = "", TextSize = 11, TextColor3 = C.mute })
-	local line = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.bg }, card)
-	round(line, 6) outline(line)
-	statusDot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(12, 13), BackgroundColor3 = C.on }, line)
-	round(statusDot, 4)
-	statusLabel = text(line, { Size = UDim2.new(1, -38, 1, 0), Position = UDim2.fromOffset(28, 0), Text = "", Font = BOLD, TextTruncate = Enum.TextTruncate.AtEnd })
-end
-local tiles = {}
-do
-	local grid = new("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1 }, section(panel, "Match", 2))
-	new("UIGridLayout", { CellSize = UDim2.new(0.25, -6, 1, 0), CellPadding = UDim2.fromOffset(8, 0), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
-	for i, def in ipairs({ { "wave", "WAVE", C.text }, { "cash", "CASH", C.on }, { "towers", "TOWERS", C.accent2 }, { "wins", "WINS", C.gold } }) do
-		local tile = new("Frame", { BackgroundColor3 = C.card, LayoutOrder = i }, grid)
-		round(tile, 10) outline(tile)
-		text(tile, { Size = UDim2.new(1, -16, 0, 14), Position = UDim2.fromOffset(8, 8), Text = def[2], Font = BOLD, TextSize = 10, TextColor3 = C.mute })
-		tiles[def[1]] = text(tile, { Size = UDim2.new(1, -16, 0, 22), Position = UDim2.fromOffset(8, 26), Text = "0", Font = BLACK, TextSize = 18, TextColor3 = def[3], TextTruncate = Enum.TextTruncate.AtEnd })
-	end
-end
-do
-	local card = section(panel, "Macro", 3)
-	toggle(card, "Macro enabled", "Pause or resume everything the macro does", "enabled", function()
-		notify(cfg.enabled and "Macro resumed" or "Macro paused", "")
+	local okGui, guiParent = pcall(function()
+		local p = (gethui and gethui()) or game:GetService("CoreGui")
+		p:GetChildren()
+		return p
 	end)
-	segmented(card, "Mode", "Auto: the macro picks spots. Recorded: replays what you recorded on this map.", "mode",
-		{ { "auto", "🤖  Auto" }, { "recorded", "🎬  Recorded" } }, function() notify("Mode", cfg.mode == "auto" and "Auto" or "Recorded") end)
-	segmented(card, "Unrecorded map", "In Recorded mode, what to do if this map has no recording yet.", "unknownMap",
-		{ { "auto", "🤖  Auto" }, { "record", "⏺  Record it myself" } })
-	segmented(card, "When the match ends", nil, "endAction", { { "replay", "🔁  Replay" }, { "next", "⏭  Next" }, { "none", "✋  Nothing" } })
-	toggle(card, "Auto Start Match", "Votes to start the match automatically", "autoStart")
-	toggle(card, "Auto Bounty", "Takes the hardest bounty, plays its map on Hard 30 waves, returns and claims it", "autoBounty")
-	toggle(card, "Infinite Tower", "Also play Infinite Tower: reads each floor's spawn and places from the start", "infTower")
-	toggle(card, "Auto fish (lobby)", "Perfect catch every 5 s until the daily limit", "autoFish")
-end
+	if not okGui then guiParent = lp:WaitForChild("PlayerGui") end
+	for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "TDMacro" then o:Destroy() end end
+	local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
+	local window = Library:window({ name = "Eze Hub" })
+	local screen = guiParent:FindFirstChild("MonolithUI")
 
-local unitsPage = addTab("Units", "▦", 2)
-local unitRows = {}
-local function buildUnits()
-	clearPage(unitsPage)
-	unitRows = {}
-	local autoCard = section(unitsPage, "Auto mode", 1)
-	toggle(autoCard, "Auto place", "Places next to the path; uses ghosts when short on cash", "autoPlace")
-	toggle(autoCard, "Auto dragons", "Turns on the game's auto button (⟳) on every dragon: they re-summon when the effect ends", "autoGolden")
-	toggle(autoCard, "Auto Shen Long", "At 250k, places it where it covers most of your towers (+200% dmg)", "autoShenron")
-	toggle(autoCard, "Auto ability", "Turns on auto ability for every tower that has one", "autoAbility")
-	local card = section(unitsPage, "Equipped units", 2)
-	hint(card, "The $" .. cfg.firstUnitCost .. " unit goes first, then cheapest to most expensive.")
-	for _, t in ipairs(equipped()) do if t then
-		local u, limit = unitCfg(t), limitOf(t)
-		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C.bg }, card)
-		round(row, 8) outline(row)
-		local check = new("TextButton", { Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(9, 9), Text = "", Font = BOLD, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false }, row)
-		round(check, 6)
-		text(row, { Size = UDim2.new(1, -150, 0, 16), Position = UDim2.fromOffset(38, 4), Text = unitName(t) .. (isDragon(t) and "  🐉" or ""), Font = BOLD, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
-		text(row, { Size = UDim2.new(1, -150, 0, 14), Position = UDim2.fromOffset(38, 20), Text = "$" .. tostring(costs(t)[1] or "?") .. "  ·  limit " .. limit, TextSize = 11, TextColor3 = C.sub })
-		local stepper = new("Frame", { Size = UDim2.fromOffset(98, 24), Position = UDim2.new(1, -106, 0.5, -12), BackgroundColor3 = C.card }, row)
-		round(stepper, 6) outline(stepper)
-		local minus = new("TextButton", { Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Text = "−", Font = BOLD, TextSize = 14, TextColor3 = C.sub }, stepper)
-		local capL = text(stepper, { Size = UDim2.new(1, -48, 1, 0), Position = UDim2.fromOffset(24, 0), Text = "", Font = BOLD, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center })
-		local plus = new("TextButton", { Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -24, 0, 0), BackgroundTransparency = 1, Text = "+", Font = BOLD, TextSize = 14, TextColor3 = C.sub }, stepper)
-		local function renderCheck()
-			tween(check, { BackgroundColor3 = u.on and C.accent or C.off })
-			check.Text = u.on and "✓" or ""
-		end
-		renderCheck()
-		bind(check.Activated:Connect(function() u.on = not u.on save() renderCheck() end))
-		bind(minus.Activated:Connect(function() u.cap = math.max(0, math.min(u.cap, limit) - 1) save() end))
-		bind(plus.Activated:Connect(function() u.cap = math.min(limit, u.cap + 1) save() end))
-		unitRows[t.id] = { capL = capL, u = u, limit = limit }
-	end end
-	button(card, "↻  Reload units", "normal", buildUnits)
-
-	local pathCard = section(unitsPage, "Unit paths", 3)
-	toggle(pathCard, "Auto pick path", "For units with paths (Bomb Girl, Krumi, Claudius…), placed or ghost", "autoPath")
-	local any = false
-	for _, t in ipairs(equipped()) do
-		if t and pathsOf(t.Class) then
-			any = true
-			local key = "path_" .. unitName(t)
-			cfg[key] = cfg[key] or cfg.pathPick or 1
-			local options = {}
-			for i in ipairs(pathsOf(t.Class)) do options[i] = { i, "Path " .. i } end
-			segmented(pathCard, unitName(t), nil, key, options)
-		end
+	local function addTab(name, _, order)
+		local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Christmas = "lucide:gift", Settings = "lucide:settings" }
+		return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
 	end
-	hint(pathCard, any and "Each unit uses its own path. A unique path can only be on one unit per match: if another one already has it, another path is used. Recordings save the path you pick for each unit and use that one instead."
-		or "None of your equipped units has paths. Equip one and press Reload units.")
-end
-buildUnits()
-
-local recPage = addTab("Recording", "⏺", 3)
-local recState, recMap, recCount, recBtn, setRecColor, savedList, editTitle, stepsList
-local editKey
-local editVersion = 0
-
-local function recName(key, index)
-	if cfg.recNames[key] and cfg.recNames[key] ~= "" then return cfg.recNames[key] end
-	if key:match("^DungeonMap%d+$") then return "Dungeon map " .. key:match("%d+") end
-	return (key:match("^(%a+)_") or "Classic") .. " #" .. tostring(index or "")
-end
-
-do
-	local card = section(recPage, "Record macro", 1)
-	hint(card, "Press Record and play: your placements, sells and unit paths are saved with their exact position (the game handles upgrades). Saved to disk on every step, so it survives leaving the game.")
-	recState = infoRow(card, "Status")
-	recMap = infoRow(card, "Gamemode")
-	recCount = infoRow(card, "Steps on this map")
-	recBtn, setRecColor = button(card, "⏺  Record", "primary", function()
-		if recording then stopRecording() else startRecording() end
-	end)
-
-	local savedCard = section(recPage, "Saved recordings", 2)
-	hint(savedCard, "Click a name to rename it. Each map uses its own recording automatically.")
-	savedList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, savedCard)
-	list(savedList, 4)
-
-	local stepsCard = section(recPage, nil, 3)
-	editTitle = text(stepsCard, { Size = UDim2.new(1, 0, 0, 16), Text = "STEPS", Font = BOLD, TextSize = 11, TextColor3 = C.sub })
-	stepsList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, stepsCard)
-	list(stepsList, 2)
-end
-
-local function smallButton(parent, label, color, x, cb)
-	local b = new("TextButton", { Size = UDim2.fromOffset(22, 20), Position = UDim2.new(1, x, 0.5, -10), BackgroundColor3 = color or C.card, Text = label, Font = BOLD, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false }, parent)
-	round(b, 5)
-	hoverable(b, color or C.card)
-	bind(b.Activated:Connect(cb))
-	return b
-end
-
-local function deleteStep(steps, i)
-	table.remove(steps, i)
-	for j = #steps, 1, -1 do
-		local s = steps[j]
-		if s.ref == i then table.remove(steps, j) end
+	local function clearPage(page)
+		for _, w in ipairs(page.wrappers) do w:Destroy() end
+		table.clear(page.wrappers)
 	end
-	for _, s in ipairs(steps) do if s.ref and s.ref > i then s.ref -= 1 end end
-end
-local function swapSteps(steps, a, b)
-	if a < 1 or b < 1 or a > #steps or b > #steps then return end
-	steps[a], steps[b] = steps[b], steps[a]
-	for _, s in ipairs(steps) do
-		if s.ref == a then s.ref = b elseif s.ref == b then s.ref = a end
-	end
-end
-local function edited()
-	editVersion += 1
-	save()
-end
 
-local savedSig
-local function renderSaved()
-	local keys = {}
-	for k, v in pairs(cfg.recordings) do table.insert(keys, k) end
-	table.sort(keys)
-	local here = mapKey()
-	local sig = here .. "|" .. tostring(editKey) .. "|" .. editVersion
-	for _, k in ipairs(keys) do sig ..= k .. #cfg.recordings[k] .. tostring(cfg.recNames[k]) end
-	if sig == savedSig then return end
-	savedSig = sig
-	for _, c in ipairs(savedList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-	if #keys == 0 then
-		text(savedList, { Size = UDim2.new(1, 0, 0, 16), Text = "No recordings yet", TextSize = 11, TextColor3 = C.mute })
-		return
+	local function section(page, title, order)
+		local card = page.tab:Section({ name = title or "Status", side = "left" }).elements
+		card.LayoutOrder = order or 0
+		table.insert(page.wrappers, card)
+		return card
 	end
-	for i, key in ipairs(keys) do
-		local isHere, isEditing = key == here, key == (editKey or here)
-		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = isEditing and C.hover or C.bg }, savedList)
-		round(row, 8)
-		local st = outline(row, isEditing and C.accent or C.line)
-		st.Transparency = isEditing and 0.3 or 0
-		local nameBox = new("TextBox", { Size = UDim2.new(1, -110, 0, 18), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Text = recName(key, i), PlaceholderText = "Name", ClearTextOnFocus = false, Font = BOLD, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
-		bind(nameBox.FocusLost:Connect(function()
-			cfg.recNames[key] = nameBox.Text
-			edited()
-			notify("Recording renamed", nameBox.Text)
-		end))
-		text(row, { Size = UDim2.new(1, -110, 0, 14), Position = UDim2.fromOffset(10, 21), RichText = true, TextSize = 11, TextColor3 = C.sub,
-			Text = string.format("%d steps%s", #cfg.recordings[key], isHere and "  ·  <font color='#FFFFFF'><b>this map</b></font>" or "") })
-		local del = smallButton(row, "🗑", C.card, -30, function() end)
-		local armed = false
-		bind(del.Activated:Connect(function()
-			if not armed then
-				armed = true
-				del.Text, del.BackgroundColor3 = "?", C.red
-				task.delay(2, function() if del.Parent then armed = false del.Text, del.BackgroundColor3 = "🗑", C.card end end)
-				return
+
+	local function hint(parent, str)
+		return text(parent, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = str, TextSize = 11, TextColor3 = C.sub, TextWrapped = true })
+	end
+
+	local function toggle(parent, title, desc, key, onChange)
+		local row = new("TextButton", { Size = UDim2.new(1, 0, 0, desc and 44 or 32), BackgroundColor3 = C.bg, Text = "", AutoButtonColor = false }, parent)
+		round(row, 6) outline(row) hoverable(row, C.bg)
+		text(row, { Size = UDim2.new(1, -52, 0, 16), Position = UDim2.fromOffset(10, desc and 6 or 8), Text = title, TextSize = 13 })
+		if desc then text(row, { Size = UDim2.new(1, -52, 0, 14), Position = UDim2.fromOffset(10, 23), Text = desc, TextSize = 11, TextColor3 = C.sub, TextTruncate = Enum.TextTruncate.AtEnd }) end
+		local box = new("Frame", { Size = UDim2.fromOffset(16, 16), Position = UDim2.new(1, -26, 0.5, -8), BackgroundColor3 = C.off }, row)
+		round(box, 4) outline(box)
+		local function render() tween(box, { BackgroundColor3 = cfg[key] and C.accent or C.off }) end
+		bind(row.Activated:Connect(function() cfg[key] = not cfg[key] save() render() if onChange then onChange() end end))
+		render()
+	end
+
+	local function segmented(parent, title, desc, key, options, onChange)
+		local holder = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, parent)
+		list(holder, 6)
+		text(holder, { Size = UDim2.new(1, 0, 0, 16), Text = title, TextSize = 13 })
+		if desc then hint(holder, desc) end
+		local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.bg }, holder)
+		round(bar, 6) outline(bar)
+		local btns = {}
+		local function render()
+			for k, b in pairs(btns) do
+				local active = cfg[key] == k
+				tween(b, { BackgroundTransparency = active and 0 or 1, TextColor3 = active and C.panel or C.sub })
 			end
-			cfg.recordings[key], cfg.recNames[key] = nil, nil
-			if editKey == key then editKey = nil end
+		end
+		for i, opt in ipairs(options) do
+			local b = new("TextButton", { Size = UDim2.new(1 / #options, -4, 1, -4), Position = UDim2.new((i - 1) / #options, 2, 0, 2), Text = opt[2], Font = BOLD, TextSize = 12, BackgroundColor3 = C.accent, BackgroundTransparency = 1, TextColor3 = C.sub, AutoButtonColor = false }, bar)
+			round(b, 5)
+			btns[opt[1]] = b
+			bind(b.Activated:Connect(function() cfg[key] = opt[1] save() render() if onChange then onChange() end end))
+		end
+		render()
+	end
+
+	local function button(parent, label, style, cb)
+		local colors = { primary = C.accent, danger = C.red, normal = C.bg }
+		local color = colors[style or "normal"]
+		local b = new("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = color, Text = label, Font = BOLD, TextSize = 13, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false }, parent)
+		round(b, 6) outline(b)
+		bind(b.MouseEnter:Connect(function() tween(b, { BackgroundColor3 = color:Lerp(Color3.new(1, 1, 1), 0.1) }) end))
+		bind(b.MouseLeave:Connect(function() tween(b, { BackgroundColor3 = color }) end))
+		bind(b.Activated:Connect(cb))
+		return b, function(newColor)
+			if newColor ~= color then color = newColor b.BackgroundColor3 = newColor end
+		end
+	end
+
+	local function infoRow(parent, label)
+		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1 }, parent)
+		text(row, { Size = UDim2.new(0.5, 0, 1, 0), Text = label, TextSize = 12, TextColor3 = C.sub })
+		return text(row, { Size = UDim2.new(0.5, 0, 1, 0), Position = UDim2.fromScale(0.5, 0), Text = "—", Font = BOLD, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right })
+	end
+
+	notify = function(title, body)
+		Library:create_notification({ name = (body and body ~= "") and (title .. " - " .. body) or title, duration = 3.5 })
+	end
+
+	local panel = addTab("Main", "◉", 1)
+	local statusDot, statusLabel, subtitle
+	do
+		local card = section(panel, nil, 1)
+		subtitle = text(card, { Size = UDim2.new(1, 0, 0, 14), Text = "", TextSize = 11, TextColor3 = C.mute })
+		local line = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.bg }, card)
+		round(line, 6) outline(line)
+		statusDot = new("Frame", { Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(12, 13), BackgroundColor3 = C.on }, line)
+		round(statusDot, 4)
+		statusLabel = text(line, { Size = UDim2.new(1, -38, 1, 0), Position = UDim2.fromOffset(28, 0), Text = "", Font = BOLD, TextTruncate = Enum.TextTruncate.AtEnd })
+	end
+	local tiles = {}
+	do
+		local grid = new("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1 }, section(panel, "Match", 2))
+		new("UIGridLayout", { CellSize = UDim2.new(0.25, -6, 1, 0), CellPadding = UDim2.fromOffset(8, 0), SortOrder = Enum.SortOrder.LayoutOrder }, grid)
+		for i, def in ipairs({ { "wave", "WAVE", C.text }, { "cash", "CASH", C.on }, { "towers", "TOWERS", C.accent2 }, { "wins", "WINS", C.gold } }) do
+			local tile = new("Frame", { BackgroundColor3 = C.card, LayoutOrder = i }, grid)
+			round(tile, 10) outline(tile)
+			text(tile, { Size = UDim2.new(1, -16, 0, 14), Position = UDim2.fromOffset(8, 8), Text = def[2], Font = BOLD, TextSize = 10, TextColor3 = C.mute })
+			tiles[def[1]] = text(tile, { Size = UDim2.new(1, -16, 0, 22), Position = UDim2.fromOffset(8, 26), Text = "0", Font = BLACK, TextSize = 18, TextColor3 = def[3], TextTruncate = Enum.TextTruncate.AtEnd })
+		end
+	end
+	do
+		local card = section(panel, "Macro", 3)
+		toggle(card, "Macro enabled", "Pause or resume everything the macro does", "enabled", function()
+			notify(cfg.enabled and "Macro resumed" or "Macro paused", "")
+		end)
+		segmented(card, "Mode", "Auto: the macro picks spots. Recorded: replays what you recorded on this map.", "mode",
+			{ { "auto", "🤖  Auto" }, { "recorded", "🎬  Recorded" } }, function() notify("Mode", cfg.mode == "auto" and "Auto" or "Recorded") end)
+		segmented(card, "Unrecorded map", "In Recorded mode, what to do if this map has no recording yet.", "unknownMap",
+			{ { "auto", "🤖  Auto" }, { "record", "⏺  Record it myself" } })
+		segmented(card, "When the match ends", nil, "endAction", { { "replay", "🔁  Replay" }, { "next", "⏭  Next" }, { "none", "✋  Nothing" } })
+		toggle(card, "Auto Start Match", "Votes to start the match automatically", "autoStart")
+		toggle(card, "Auto Bounty", "Takes the hardest bounty, plays its map on Hard 30 waves, returns and claims it", "autoBounty")
+		toggle(card, "Infinite Tower", "Also play Infinite Tower: reads each floor's spawn and places from the start", "infTower")
+		toggle(card, "Auto fish (lobby)", "Perfect catch every 5 s until the daily limit", "autoFish")
+	end
+
+	local unitsPage = addTab("Units", "▦", 2)
+	local unitRows = {}
+	local function buildUnits()
+		clearPage(unitsPage)
+		unitRows = {}
+		local autoCard = section(unitsPage, "Auto mode", 1)
+		toggle(autoCard, "Auto place", "Places next to the path; uses ghosts when short on cash", "autoPlace")
+		toggle(autoCard, "Auto dragons", "Turns on the game's auto button (⟳) on every dragon: they re-summon when the effect ends", "autoGolden")
+		toggle(autoCard, "Auto Shen Long", "At 250k, places it where it covers most of your towers (+200% dmg)", "autoShenron")
+		toggle(autoCard, "Auto ability", "Turns on auto ability for every tower that has one", "autoAbility")
+		local card = section(unitsPage, "Equipped units", 2)
+		hint(card, "The $" .. cfg.firstUnitCost .. " unit goes first, then cheapest to most expensive.")
+		for _, t in ipairs(equipped()) do if t then
+			local u, limit = unitCfg(t), limitOf(t)
+			local row = new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = C.bg }, card)
+			round(row, 8) outline(row)
+			local check = new("TextButton", { Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(9, 9), Text = "", Font = BOLD, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false }, row)
+			round(check, 6)
+			text(row, { Size = UDim2.new(1, -150, 0, 16), Position = UDim2.fromOffset(38, 4), Text = unitName(t) .. (isDragon(t) and "  🐉" or ""), Font = BOLD, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
+			text(row, { Size = UDim2.new(1, -150, 0, 14), Position = UDim2.fromOffset(38, 20), Text = "$" .. tostring(costs(t)[1] or "?") .. "  ·  limit " .. limit, TextSize = 11, TextColor3 = C.sub })
+			local stepper = new("Frame", { Size = UDim2.fromOffset(98, 24), Position = UDim2.new(1, -106, 0.5, -12), BackgroundColor3 = C.card }, row)
+			round(stepper, 6) outline(stepper)
+			local minus = new("TextButton", { Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Text = "−", Font = BOLD, TextSize = 14, TextColor3 = C.sub }, stepper)
+			local capL = text(stepper, { Size = UDim2.new(1, -48, 1, 0), Position = UDim2.fromOffset(24, 0), Text = "", Font = BOLD, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center })
+			local plus = new("TextButton", { Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, -24, 0, 0), BackgroundTransparency = 1, Text = "+", Font = BOLD, TextSize = 14, TextColor3 = C.sub }, stepper)
+			local function renderCheck()
+				tween(check, { BackgroundColor3 = u.on and C.accent or C.off })
+				check.Text = u.on and "✓" or ""
+			end
+			renderCheck()
+			bind(check.Activated:Connect(function() u.on = not u.on save() renderCheck() end))
+			bind(minus.Activated:Connect(function() u.cap = math.max(0, math.min(u.cap, limit) - 1) save() end))
+			bind(plus.Activated:Connect(function() u.cap = math.min(limit, u.cap + 1) save() end))
+			unitRows[t.id] = { capL = capL, u = u, limit = limit }
+		end end
+		button(card, "↻  Reload units", "normal", buildUnits)
+
+		local pathCard = section(unitsPage, "Unit paths", 3)
+		toggle(pathCard, "Auto pick path", "For units with paths (Bomb Girl, Krumi, Claudius…), placed or ghost", "autoPath")
+		local any = false
+		for _, t in ipairs(equipped()) do
+			if t and pathsOf(t.Class) then
+				any = true
+				local key = "path_" .. unitName(t)
+				cfg[key] = cfg[key] or cfg.pathPick or 1
+				local options = {}
+				for i in ipairs(pathsOf(t.Class)) do options[i] = { i, "Path " .. i } end
+				segmented(pathCard, unitName(t), nil, key, options)
+			end
+		end
+		hint(pathCard, any and "Each unit uses its own path. A unique path can only be on one unit per match: if another one already has it, another path is used. Recordings save the path you pick for each unit and use that one instead."
+			or "None of your equipped units has paths. Equip one and press Reload units.")
+	end
+	buildUnits()
+
+	local recPage = addTab("Recording", "⏺", 3)
+	local recState, recMap, recCount, recBtn, setRecColor, savedList, editTitle, stepsList
+	local editKey
+	local editVersion = 0
+
+	local function recName(key, index)
+		if cfg.recNames[key] and cfg.recNames[key] ~= "" then return cfg.recNames[key] end
+		if key:match("^DungeonMap%d+$") then return "Dungeon map " .. key:match("%d+") end
+		return (key:match("^(%a+)_") or "Classic") .. " #" .. tostring(index or "")
+	end
+
+	do
+		local card = section(recPage, "Record macro", 1)
+		hint(card, "Press Record and play: your placements, sells and unit paths are saved with their exact position (the game handles upgrades). Saved to disk on every step, so it survives leaving the game.")
+		recState = infoRow(card, "Status")
+		recMap = infoRow(card, "Gamemode")
+		recCount = infoRow(card, "Steps on this map")
+		recBtn, setRecColor = button(card, "⏺  Record", "primary", function()
+			if recording then stopRecording() else startRecording() end
+		end)
+
+		local savedCard = section(recPage, "Saved recordings", 2)
+		hint(savedCard, "Click a name to rename it. Each map uses its own recording automatically.")
+		savedList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, savedCard)
+		list(savedList, 4)
+
+		local stepsCard = section(recPage, nil, 3)
+		editTitle = text(stepsCard, { Size = UDim2.new(1, 0, 0, 16), Text = "STEPS", Font = BOLD, TextSize = 11, TextColor3 = C.sub })
+		stepsList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, stepsCard)
+		list(stepsList, 2)
+	end
+
+	local function smallButton(parent, label, color, x, cb)
+		local b = new("TextButton", { Size = UDim2.fromOffset(22, 20), Position = UDim2.new(1, x, 0.5, -10), BackgroundColor3 = color or C.card, Text = label, Font = BOLD, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false }, parent)
+		round(b, 5)
+		hoverable(b, color or C.card)
+		bind(b.Activated:Connect(cb))
+		return b
+	end
+
+	local function deleteStep(steps, i)
+		table.remove(steps, i)
+		for j = #steps, 1, -1 do
+			local s = steps[j]
+			if s.ref == i then table.remove(steps, j) end
+		end
+		for _, s in ipairs(steps) do if s.ref and s.ref > i then s.ref -= 1 end end
+	end
+	local function swapSteps(steps, a, b)
+		if a < 1 or b < 1 or a > #steps or b > #steps then return end
+		steps[a], steps[b] = steps[b], steps[a]
+		for _, s in ipairs(steps) do
+			if s.ref == a then s.ref = b elseif s.ref == b then s.ref = a end
+		end
+	end
+	local function edited()
+		editVersion += 1
+		save()
+	end
+
+	local savedSig
+	local function renderSaved()
+		local keys = {}
+		for k, v in pairs(cfg.recordings) do table.insert(keys, k) end
+		table.sort(keys)
+		local here = mapKey()
+		local sig = here .. "|" .. tostring(editKey) .. "|" .. editVersion
+		for _, k in ipairs(keys) do sig ..= k .. #cfg.recordings[k] .. tostring(cfg.recNames[k]) end
+		if sig == savedSig then return end
+		savedSig = sig
+		for _, c in ipairs(savedList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		if #keys == 0 then
+			text(savedList, { Size = UDim2.new(1, 0, 0, 16), Text = "No recordings yet", TextSize = 11, TextColor3 = C.mute })
+			return
+		end
+		for i, key in ipairs(keys) do
+			local isHere, isEditing = key == here, key == (editKey or here)
+			local row = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = isEditing and C.hover or C.bg }, savedList)
+			round(row, 8)
+			local st = outline(row, isEditing and C.accent or C.line)
+			st.Transparency = isEditing and 0.3 or 0
+			local nameBox = new("TextBox", { Size = UDim2.new(1, -110, 0, 18), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Text = recName(key, i), PlaceholderText = "Name", ClearTextOnFocus = false, Font = BOLD, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+			bind(nameBox.FocusLost:Connect(function()
+				cfg.recNames[key] = nameBox.Text
+				edited()
+				notify("Recording renamed", nameBox.Text)
+			end))
+			text(row, { Size = UDim2.new(1, -110, 0, 14), Position = UDim2.fromOffset(10, 21), RichText = true, TextSize = 11, TextColor3 = C.sub,
+				Text = string.format("%d steps%s", #cfg.recordings[key], isHere and "  ·  <font color='#FFFFFF'><b>this map</b></font>" or "") })
+			local del = smallButton(row, "🗑", C.card, -30, function() end)
+			local armed = false
+			bind(del.Activated:Connect(function()
+				if not armed then
+					armed = true
+					del.Text, del.BackgroundColor3 = "?", C.red
+					task.delay(2, function() if del.Parent then armed = false del.Text, del.BackgroundColor3 = "🗑", C.card end end)
+					return
+				end
+				cfg.recordings[key], cfg.recNames[key] = nil, nil
+				if editKey == key then editKey = nil end
+				edited()
+				notify("Recording deleted", recName(key, i))
+			end))
+			local editBtn = new("TextButton", { Size = UDim2.fromOffset(60, 20), Position = UDim2.new(1, -96, 0.5, -10), BackgroundColor3 = isEditing and C.accent or C.card, Text = isEditing and "Editing" or "Edit", Font = BOLD, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false }, row)
+			round(editBtn, 5)
+			bind(editBtn.Activated:Connect(function() editKey = key edited() end))
+		end
+	end
+
+	local moving
+	local function setMoving(s)
+		moving = s
+		editVersion += 1
+		if s then notify("Move placement", "Click on the map · right click cancels") end
+	end
+	bind(UIS.InputBegan:Connect(function(input, processed)
+		if not moving or processed then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton2 then
+			setMoving(nil)
+			notify("Move placement", "Cancelled")
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local m = UIS:GetMouseLocation()
+			local ray = workspace.CurrentCamera:ViewportPointToRay(m.X, m.Y)
+			rayParams.FilterDescendantsInstances = { workspace:FindFirstChild("EntityColliders"), workspace:FindFirstChild("EntityModels") }
+			local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, rayParams)
+			local pos = hit and floorAt(hit.Position)
+			if not pos then notify("Move placement", "No ground there, try again") return end
+			moving.pos = { pos.X, pos.Y, pos.Z }
+			setMoving(nil)
 			edited()
-			notify("Recording deleted", recName(key, i))
-		end))
-		local editBtn = new("TextButton", { Size = UDim2.fromOffset(60, 20), Position = UDim2.new(1, -96, 0.5, -10), BackgroundColor3 = isEditing and C.accent or C.card, Text = isEditing and "Editing" or "Edit", Font = BOLD, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false }, row)
-		round(editBtn, 5)
-		bind(editBtn.Activated:Connect(function() editKey = key edited() end))
-	end
-end
+			notify("Move placement", "Position saved")
+		end
+	end))
 
-local moving
-local function setMoving(s)
-	moving = s
-	editVersion += 1
-	if s then notify("Move placement", "Click on the map · right click cancels") end
-end
-bind(UIS.InputBegan:Connect(function(input, processed)
-	if not moving or processed then return end
-	if input.UserInputType == Enum.UserInputType.MouseButton2 then
-		setMoving(nil)
-		notify("Move placement", "Cancelled")
-	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-		local m = UIS:GetMouseLocation()
-		local ray = workspace.CurrentCamera:ViewportPointToRay(m.X, m.Y)
-		rayParams.FilterDescendantsInstances = { workspace:FindFirstChild("EntityColliders"), workspace:FindFirstChild("EntityModels") }
-		local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, rayParams)
-		local pos = hit and floorAt(hit.Position)
-		if not pos then notify("Move placement", "No ground there, try again") return end
-		moving.pos = { pos.X, pos.Y, pos.Z }
-		setMoving(nil)
-		edited()
-		notify("Move placement", "Position saved")
+	local function armInsert(key, at)
+		if not canRecord then notify("Add step", "Your executor can't record placements") return end
+		if inserting and inserting.key == key and inserting.at == at then
+			inserting = nil
+			notify("Add step", "Cancelled")
+		else
+			inserting = { key = key, at = at }
+			notify("Add step", "Place the unit in-game now: it becomes step " .. at)
+		end
+		editVersion += 1
 	end
-end))
 
-local function armInsert(key, at)
-	if inserting and inserting.key == key and inserting.at == at then
+	onInsertPlace = function(args)
+		fixIdentity()
+		local ins = inserting
+		local id, pos, rot = args[1], args[2], args[3]
+		if not ins or typeof(pos) ~= "Vector3" then return end
+		local steps = cfg.recordings[ins.key]
+		if not steps then inserting = nil return end
+		local beforeCount, beforeTowers = countPlaced(id), myTowers()
+		if not waitCountUp(id, beforeCount, 2) then notify("Add step", "That placement failed, place it again") return end
+		if inserting ~= ins then return end
 		inserting = nil
-		notify("Add step", "Cancelled")
-	else
-		inserting = { key = key, at = at }
-		notify("Add step", "Place the unit in-game now: it becomes step " .. at)
+		local at = math.clamp(ins.at, 1, #steps + 1)
+		askStep = { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 }
+		table.insert(steps, at, askStep)
+		for j, st in ipairs(steps) do if j ~= at and st.ref and st.ref >= at then st.ref += 1 end end
+		if ins.key == mapKey() then
+
+			local ents = {}
+			for k, v in pairs(replay.ents) do ents[k >= at and k + 1 or k] = v end
+			replay.ents = ents
+			if at < replay.i then replay.i += 1 end
+			task.spawn(function()
+				local eid = waitNewTower(id, beforeTowers, 300)
+				if eid then replay.ents[at] = eid end
+			end)
+		end
+		edited()
+		local t = slotOf(id) and equipped()[slotOf(id)]
+		notify("Step added", string.format("%d. %s", at, t and unitName(t) or tostring(id)))
 	end
-	editVersion += 1
-end
 
-onInsertPlace = function(args)
-	fixIdentity()
-	local ins = inserting
-	local id, pos, rot = args[1], args[2], args[3]
-	if not ins or typeof(pos) ~= "Vector3" then return end
-	local steps = cfg.recordings[ins.key]
-	if not steps then inserting = nil return end
-	local beforeCount, beforeTowers = countPlaced(id), myTowers()
-	if not waitCountUp(id, beforeCount, 2) then notify("Add step", "That placement failed, place it again") return end
-	if inserting ~= ins then return end
-	inserting = nil
-	local at = math.clamp(ins.at, 1, #steps + 1)
-	askStep = { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 }
-	table.insert(steps, at, askStep)
-	for j, st in ipairs(steps) do if j ~= at and st.ref and st.ref >= at then st.ref += 1 end end
-	if ins.key == mapKey() then
+	local stepsSig
+	local function renderSteps()
+		local key = editKey or mapKey()
+		local live = recording and key == recKey
+		local steps = live and recSteps or cfg.recordings[key]
+		local picked = 0
+		for _, s in ipairs(steps or {}) do picked += s.path or 0 end
+		local sig = key .. ":" .. picked .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion .. tostring(inMatch())
+		if sig == stepsSig then return end
+		stepsSig = sig
+		editTitle.Text = "STEPS · " .. string.upper(recName(key, "")) .. (live and "  (recording)" or "")
+		for _, c in ipairs(stepsList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+		if not steps or #steps == 0 then
+			text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "No steps", TextSize = 11, TextColor3 = C.mute })
+			return
+		end
+		local canInsert = not live and inMatch() and key == mapKey()
+		for i, s in ipairs(steps) do
+			if i > 60 then
+				text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "… and " .. (#steps - 60) .. " more", TextSize = 11, TextColor3 = C.mute })
+				break
+			end
+			local place = s.t == "place"
+			local t = place and stepTower(s)
+			local what = place and string.format("Slot %s · %s%s", tostring(s.slot or "?"), t and unitName(t) or "empty", s.path and " · P" .. s.path or "")
+				or s.t == "sell" and ("Sell the one from step " .. tostring(s.ref)) or s.t
+			local active = cfg.mode == "recorded" and not live and key == mapKey() and i == replay.i
+			local row = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = active and C.hover or C.bg, BackgroundTransparency = active and 0 or 1 }, stepsList)
+			round(row, 5)
+			text(row, { Size = UDim2.new(1, live and -10 or -172, 1, 0), Position = UDim2.fromOffset(6, 0), Text = string.format("%s%d.  %s", active and "▶  " or "", i, what), TextSize = 11, TextColor3 = active and C.accent2 or C.sub, Font = active and BOLD or FONT, TextTruncate = Enum.TextTruncate.AtEnd })
+			if not live and place then
+				local slotBtn = smallButton(row, "S" .. tostring(s.slot or "?"), nil, -164, function()
+					local slots = 0
+					for k in pairs(equipped()) do slots = math.max(slots, k) end
+					s.slot = (s.slot or 0) % math.max(slots, 7) + 1
+					edited()
+				end)
+				slotBtn.Size = UDim2.fromOffset(30, 20)
+				smallButton(row, "📍", moving == s and C.accent or nil, -130, function() setMoving(moving ~= s and s or nil) end)
+			end
+			if not live then
+				if canInsert then
+					smallButton(row, "+", (inserting and inserting.at == i + 1) and C.accent or nil, -104, function() armInsert(key, i + 1) end)
+				end
+				smallButton(row, "↑", nil, -78, function() swapSteps(steps, i, i - 1) edited() end)
+				smallButton(row, "↓", nil, -52, function() swapSteps(steps, i, i + 1) edited() end)
+				smallButton(row, "✕", nil, -26, function() deleteStep(steps, i) edited() end)
+			end
+		end
+		if canInsert then
+			local atEnd = #steps + 1
+			local armed = inserting and inserting.at == atEnd
+			button(stepsList, armed and "Place the unit in-game now · click to cancel" or "+  Add a step at the end", armed and "primary" or "normal", function() armInsert(key, atEnd) end)
+		end
+	end
 
-		local ents = {}
-		for k, v in pairs(replay.ents) do ents[k >= at and k + 1 or k] = v end
-		replay.ents = ents
-		if at < replay.i then replay.i += 1 end
-		task.spawn(function()
-			local eid = waitNewTower(id, beforeTowers, 300)
-			if eid then replay.ents[at] = eid end
+	local dungeonPage = addTab("Dungeon", "⚔", 4)
+	local dungeonFloorL, dungeonPoolL
+	do
+		local farm = dungeonPage.tab:Section({ name = "Auto Farm Dungeon", side = "left" })
+		farm.elements.LayoutOrder = 1
+		table.insert(dungeonPage.wrappers, farm.elements)
+		toggle(farm.elements, "Auto Farm Dungeon", "Enters the dungeon from the lobby and climbs floors", "autoDungeon")
+		toggle(farm.elements, "Hardcore", "On: Hardcore runs. Off: Normal runs", "dungeonHardcore")
+		farm:Slider({ name = "Reset after floor", min = 1, max = 40, default = cfg.dungeonStop, decimals = 0, NoSave = true, Callback = function(v)
+			cfg.dungeonStop = math.floor(v) save()
+		end })
+		toggle(farm.elements, "Auto pick cards", "Votes for the highest-priority card (order in the Cards tab)", "autoCards")
+		hint(farm.elements, "After clearing the reset floor it returns to the lobby, claims the reward pool (back to Floor 1) and starts again. Losing goes back to the lobby: in Hardcore the run restarts at Floor 1 with an empty pool, in Normal it retries from your checkpoint.")
+
+		local info = section(dungeonPage, "Run", 2)
+		dungeonFloorL = infoRow(info, "Floor")
+		dungeonPoolL = infoRow(info, "Rubies in pool")
+	end
+
+	local christmasPage = addTab("Christmas", "🎄", 5)
+	local snowL, attendL, streakL
+	do
+		local farm = section(christmasPage, "Christmas Map", 1)
+		toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
+		segmented(farm, "Difficulty", nil, "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
+		hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
+		local frost = section(christmasPage, "Frostvale", 2)
+		toggle(frost, "Auto Frostvale", "Joins Christmas Expedition and plays it for you", "frostvale")
+		hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. The game sends you back to the lobby when the run ends, then it joins again.")
+		local claim = section(christmasPage, "Auto claim", 3)
+		toggle(claim, "Auto claim everything", "Claims every event reward when it is ready", "autoClaim")
+		hint(claim, "In the lobby, every 15 seconds: daily gift and streak rewards, attendance (playtime) rewards, calendar days, quest board quests, battle pass quests and levels, and the daily Christmas Present.")
+		local info = section(christmasPage, "Event", 4)
+		snowL = infoRow(info, "Snowflakes")
+		attendL = infoRow(info, "Playtime today")
+		streakL = infoRow(info, "Gift streak")
+	end
+
+	local cardsPage = addTab("Cards", "🃏", 5)
+	do
+		local card = section(cardsPage, "Dungeon cards", 1)
+		hint(card, "Of the 3 cards offered, votes for the one highest in the list. Use ↑ ↓ to reorder.")
+
+		local tableCard = section(cardsPage, "Priority list", 2)
+		local rows = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, tableCard)
+		list(rows, 3)
+		local infos = {}
+
+		local function renderTable()
+			for _, c in ipairs(rows:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
+			local order = cardOrder()
+			for i, id in ipairs(order) do
+				infos[id] = infos[id] or cardInfo(id)
+				local info = infos[id]
+				local tier = i <= 5 and C.on or i > #order - #CARD_WORST and C.red or C.mute
+				local row = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.bg }, rows)
+				round(row, 7)
+				local badge = new("Frame", { Size = UDim2.fromOffset(24, 20), Position = UDim2.fromOffset(6, 7), BackgroundColor3 = tier }, row)
+				round(badge, 5)
+				text(badge, { Size = UDim2.fromScale(1, 1), Text = tostring(i), Font = BOLD, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = Color3.new(1, 1, 1) })
+				text(row, { Size = UDim2.new(1, -96, 0, 15), Position = UDim2.fromOffset(38, 2), Text = tostring(info.title), Font = BOLD, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
+				text(row, { Size = UDim2.new(1, -96, 0, 13), Position = UDim2.fromOffset(38, 18), Text = string.format("%s · %d tokens", tostring(info.category), CARD_TOKENS[info.category] or 0), TextSize = 10, TextColor3 = C.sub })
+				local function move(delta)
+					local j = i + delta
+					if j < 1 or j > #order then return end
+					order[i], order[j] = order[j], order[i]
+					cfg.cardOrder = order
+					save()
+					renderTable()
+				end
+				smallButton(row, "↑", nil, -54, function() move(-1) end)
+				smallButton(row, "↓", nil, -28, function() move(1) end)
+			end
+		end
+		renderTable()
+		button(tableCard, "Restore default order", "normal", function()
+			cfg.cardOrder = {}
+			save()
+			renderTable()
+			notify("Cards", "Default order restored")
 		end)
 	end
-	edited()
-	local t = slotOf(id) and equipped()[slotOf(id)]
-	notify("Step added", string.format("%d. %s", at, t and unitName(t) or tostring(id)))
-end
 
-local stepsSig
-local function renderSteps()
-	local key = editKey or mapKey()
-	local live = recording and key == recKey
-	local steps = live and recSteps or cfg.recordings[key]
-	local picked = 0
-	for _, s in ipairs(steps or {}) do picked += s.path or 0 end
-	local sig = key .. ":" .. picked .. ":" .. tostring(steps and #steps) .. ":" .. replay.i .. ":" .. tostring(live) .. cfg.mode .. editVersion .. tostring(inMatch())
-	if sig == stepsSig then return end
-	stepsSig = sig
-	editTitle.Text = "STEPS · " .. string.upper(recName(key, "")) .. (live and "  (recording)" or "")
-	for _, c in ipairs(stepsList:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-	if not steps or #steps == 0 then
-		text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "No steps", TextSize = 11, TextColor3 = C.mute })
-		return
+	local settingsPage = addTab("Settings", "⚙", 7)
+	local runtimeL, matchesL
+	do
+		local card = section(settingsPage, "Session", 1)
+		runtimeL = infoRow(card, "Uptime")
+		matchesL = infoRow(card, "Wins / matches")
+		toggle(card, "Anti AFK", "Stops Roblox from kicking you after 20 idle minutes", "antiAfk")
+		button(card, "Reset stats", "normal", function()
+			cfg.stats = { matches = 0, wins = 0 }
+			save()
+			notify("Stats reset", "")
+		end)
+		local ui = section(settingsPage, "Interface", 2)
+		hint(ui, "UI size, colors, blur and the toggle key are in the UI Settings tab. On phones the window fits the screen by itself, and the EH button opens or hides it.")
+		local card2 = section(settingsPage, "Script", 3)
+		hint(card2, "RightControl shows/hides the window (change it in UI Settings). If Replay/Next teleports you, the macro reloads by itself.")
+		button(card2, "Unload macro", "danger", function() getgenv().TD_UNLOAD() end)
 	end
-	local canInsert = not live and inMatch() and key == mapKey()
-	for i, s in ipairs(steps) do
-		if i > 60 then
-			text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "… and " .. (#steps - 60) .. " more", TextSize = 11, TextColor3 = C.mute })
-			break
-		end
-		local place = s.t == "place"
-		local t = place and stepTower(s)
-		local what = place and string.format("Slot %s · %s%s", tostring(s.slot or "?"), t and unitName(t) or "empty", s.path and " · P" .. s.path or "")
-			or s.t == "sell" and ("Sell the one from step " .. tostring(s.ref)) or s.t
-		local active = cfg.mode == "recorded" and not live and key == mapKey() and i == replay.i
-		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = active and C.hover or C.bg, BackgroundTransparency = active and 0 or 1 }, stepsList)
-		round(row, 5)
-		text(row, { Size = UDim2.new(1, live and -10 or -172, 1, 0), Position = UDim2.fromOffset(6, 0), Text = string.format("%s%d.  %s", active and "▶  " or "", i, what), TextSize = 11, TextColor3 = active and C.accent2 or C.sub, Font = active and BOLD or FONT, TextTruncate = Enum.TextTruncate.AtEnd })
-		if not live and place then
-			local slotBtn = smallButton(row, "S" .. tostring(s.slot or "?"), nil, -164, function()
-				local slots = 0
-				for k in pairs(equipped()) do slots = math.max(slots, k) end
-				s.slot = (s.slot or 0) % math.max(slots, 7) + 1
-				edited()
-			end)
-			slotBtn.Size = UDim2.fromOffset(30, 20)
-			smallButton(row, "📍", moving == s and C.accent or nil, -130, function() setMoving(moving ~= s and s or nil) end)
-		end
-		if not live then
-			if canInsert then
-				smallButton(row, "+", (inserting and inserting.at == i + 1) and C.accent or nil, -104, function() armInsert(key, i + 1) end)
-			end
-			smallButton(row, "↑", nil, -78, function() swapSteps(steps, i, i - 1) edited() end)
-			smallButton(row, "↓", nil, -52, function() swapSteps(steps, i, i + 1) edited() end)
-			smallButton(row, "✕", nil, -26, function() deleteStep(steps, i) edited() end)
-		end
+
+	if screen then
+		bind(screen.AncestryChanged:Connect(function(_, parent)
+			if parent == nil and getgenv().TD_UNLOAD then getgenv().TD_UNLOAD() end
+		end))
 	end
-	if canInsert then
-		local atEnd = #steps + 1
-		local armed = inserting and inserting.at == atEnd
-		button(stepsList, armed and "Place the unit in-game now · click to cancel" or "+  Add a step at the end", armed and "primary" or "normal", function() armInsert(key, atEnd) end)
-	end
-end
 
-local dungeonPage = addTab("Dungeon", "⚔", 4)
-local dungeonFloorL, dungeonPoolL
-do
-	local farm = dungeonPage.tab:Section({ name = "Auto Farm Dungeon", side = "left" })
-	farm.elements.LayoutOrder = 1
-	table.insert(dungeonPage.wrappers, farm.elements)
-	toggle(farm.elements, "Auto Farm Dungeon", "Enters the dungeon from the lobby and climbs floors", "autoDungeon")
-	toggle(farm.elements, "Hardcore", "On: Hardcore runs. Off: Normal runs", "dungeonHardcore")
-	farm:Slider({ name = "Reset after floor", min = 1, max = 40, default = cfg.dungeonStop, decimals = 0, NoSave = true, Callback = function(v)
-		cfg.dungeonStop = math.floor(v) save()
-	end })
-	toggle(farm.elements, "Auto pick cards", "Votes for the highest-priority card (order in the Cards tab)", "autoCards")
-	hint(farm.elements, "After clearing the reset floor it returns to the lobby, claims the reward pool (back to Floor 1) and starts again. Losing goes back to the lobby: in Hardcore the run restarts at Floor 1 with an empty pool, in Normal it retries from your checkpoint.")
+	local startTime = os.clock()
+	local function refresh()
+		subtitle.Text = string.format("%s  ·  %s", tostring(G.gamemode or "Lobby"), cfg.mode == "auto" and "Auto" or "Recorded")
+		statusLabel.Text = status
+		statusDot.BackgroundColor3 = (not cfg.enabled or recording) and C.red or status:find("Error") and C.gold or C.on
 
-	local info = section(dungeonPage, "Run", 2)
-	dungeonFloorL = infoRow(info, "Floor")
-	dungeonPoolL = infoRow(info, "Rubies in pool")
-end
+		local n = 0
+		for _ in pairs(myTowers()) do n += 1 end
+		local phantoms = #myPhantoms()
+		tiles.wave.Text = tostring(math.floor(wave()))
+		tiles.cash.Text = "$" .. tostring(math.floor(cash()))
+		tiles.towers.Text = tostring(n) .. (phantoms > 0 and (" +" .. phantoms .. "👻") or "")
+		tiles.wins.Text = string.format("%d/%d", cfg.stats.wins, cfg.stats.matches)
 
-local christmasPage = addTab("Christmas", "🎄", 5)
-local snowL, attendL, streakL
-do
-	local farm = section(christmasPage, "Christmas Map", 1)
-	toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
-	segmented(farm, "Difficulty", nil, "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
-	hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
-	local frost = section(christmasPage, "Frostvale", 2)
-	toggle(frost, "Auto Frostvale", "Joins Christmas Expedition and plays it for you", "frostvale")
-	hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. The game sends you back to the lobby when the run ends, then it joins again.")
-	local claim = section(christmasPage, "Auto claim", 3)
-	toggle(claim, "Auto claim everything", "Claims every event reward when it is ready", "autoClaim")
-	hint(claim, "In the lobby, every 15 seconds: daily gift and streak rewards, attendance (playtime) rewards, calendar days, quest board quests, battle pass quests and levels, and the daily Christmas Present.")
-	local info = section(christmasPage, "Event", 4)
-	snowL = infoRow(info, "Snowflakes")
-	attendL = infoRow(info, "Playtime today")
-	streakL = infoRow(info, "Gift streak")
-end
-
-local cardsPage = addTab("Cards", "🃏", 5)
-do
-	local card = section(cardsPage, "Dungeon cards", 1)
-	hint(card, "Of the 3 cards offered, votes for the one highest in the list. Use ↑ ↓ to reorder.")
-
-	local tableCard = section(cardsPage, "Priority list", 2)
-	local rows = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, tableCard)
-	list(rows, 3)
-	local infos = {}
-
-	local function renderTable()
-		for _, c in ipairs(rows:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
-		local order = cardOrder()
-		for i, id in ipairs(order) do
-			infos[id] = infos[id] or cardInfo(id)
-			local info = infos[id]
-			local tier = i <= 5 and C.on or i > #order - #CARD_WORST and C.red or C.mute
-			local row = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.bg }, rows)
-			round(row, 7)
-			local badge = new("Frame", { Size = UDim2.fromOffset(24, 20), Position = UDim2.fromOffset(6, 7), BackgroundColor3 = tier }, row)
-			round(badge, 5)
-			text(badge, { Size = UDim2.fromScale(1, 1), Text = tostring(i), Font = BOLD, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = Color3.new(1, 1, 1) })
-			text(row, { Size = UDim2.new(1, -96, 0, 15), Position = UDim2.fromOffset(38, 2), Text = tostring(info.title), Font = BOLD, TextSize = 12, TextTruncate = Enum.TextTruncate.AtEnd })
-			text(row, { Size = UDim2.new(1, -96, 0, 13), Position = UDim2.fromOffset(38, 18), Text = string.format("%s · %d tokens", tostring(info.category), CARD_TOKENS[info.category] or 0), TextSize = 10, TextColor3 = C.sub })
-			local function move(delta)
-				local j = i + delta
-				if j < 1 or j > #order then return end
-				order[i], order[j] = order[j], order[i]
-				cfg.cardOrder = order
-				save()
-				renderTable()
-			end
-			smallButton(row, "↑", nil, -54, function() move(-1) end)
-			smallButton(row, "↓", nil, -28, function() move(1) end)
+		for id, r in pairs(unitRows) do
+			r.capL.Text = string.format("%d / %d", countPlaced(id), math.min(r.u.cap, r.limit))
 		end
+
+		local rec = cfg.recordings[mapKey()]
+		recState.Text = recording and "● Recording" or (cfg.mode == "recorded" and "Replaying" or "Stopped")
+		recState.TextColor3 = recording and C.red or C.text
+		recMap.Text = tostring(G.gamemode or "—")
+		recCount.Text = recording and (#recSteps .. " (recording)") or tostring(rec and #rec or 0)
+		recBtn.Text = recording and "⏹  Stop and save" or "⏺  Record"
+		setRecColor(recording and C.red or C.accent)
+		renderSaved()
+		renderSteps()
+
+		local t = math.floor(os.clock() - startTime)
+		runtimeL.Text = string.format("%d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
+		matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
+		dungeonFloorL.Text = string.format("%s / reset after %d", tostring(G.isDungeon and dungeonFloor() or floorIndex(gameCall(function() return G.data.selectedFloorId end)) or "—"), cfg.dungeonStop)
+		dungeonPoolL.Text = tostring(gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) or 0)
+		snowL.Text = tostring(gameCall(function() return G.data:GetItemAmount("ChristmasEventCurrency26") end) or 0)
+		attendL.Text = tostring(gameCall(function() return math.floor(G.AttendanceManager:GetProgress(G.data, G.AttendanceManager:GetActiveTrack()) / 60) .. " min" end) or "—")
+		streakL.Text = tostring(gameCall(function() local tr = G.GiftManager:GetPrimaryTrack() return G.GiftManager:GetStreak(G.data, tr) .. " / " .. tr:GetMaxStreakDay() end) or "—")
 	end
-	renderTable()
-	button(tableCard, "Restore default order", "normal", function()
-		cfg.cardOrder = {}
-		save()
-		renderTable()
-		notify("Cards", "Default order restored")
-	end)
-end
 
-local settingsPage = addTab("Settings", "⚙", 7)
-local runtimeL, matchesL
-do
-	local card = section(settingsPage, "Session", 1)
-	runtimeL = infoRow(card, "Uptime")
-	matchesL = infoRow(card, "Wins / matches")
-	toggle(card, "Anti AFK", "Stops Roblox from kicking you after 20 idle minutes", "antiAfk")
-	button(card, "Reset stats", "normal", function()
-		cfg.stats = { matches = 0, wins = 0 }
-		save()
-		notify("Stats reset", "")
-	end)
-	local ui = section(settingsPage, "Interface", 2)
-	hint(ui, "UI size, colors, blur and the toggle key are in the UI Settings tab. On phones the window fits the screen by itself, and the EH button opens or hides it.")
-	local card2 = section(settingsPage, "Script", 3)
-	hint(card2, "RightControl shows/hides the window (change it in UI Settings). If Replay/Next teleports you, the macro reloads by itself.")
-	button(card2, "Unload macro", "danger", function() getgenv().TD_UNLOAD() end)
-end
-
-if screen then
-	bind(screen.AncestryChanged:Connect(function(_, parent)
-		if parent == nil and getgenv().TD_UNLOAD then getgenv().TD_UNLOAD() end
+	bind(lp.Idled:Connect(function()
+		if not cfg.antiAfk then return end
+		pcall(function()
+			local vu = game:GetService("VirtualUser")
+			vu:CaptureController()
+			vu:ClickButton2(Vector2.new())
+		end)
 	end))
-end
 
-local startTime = os.clock()
-local function refresh()
-	subtitle.Text = string.format("%s  ·  %s", tostring(G.gamemode or "Lobby"), cfg.mode == "auto" and "Auto" or "Recorded")
-	statusLabel.Text = status
-	statusDot.BackgroundColor3 = (not cfg.enabled or recording) and C.red or status:find("Error") and C.gold or C.on
-
-	local n = 0
-	for _ in pairs(myTowers()) do n += 1 end
-	local phantoms = #myPhantoms()
-	tiles.wave.Text = tostring(math.floor(wave()))
-	tiles.cash.Text = "$" .. tostring(math.floor(cash()))
-	tiles.towers.Text = tostring(n) .. (phantoms > 0 and (" +" .. phantoms .. "👻") or "")
-	tiles.wins.Text = string.format("%d/%d", cfg.stats.wins, cfg.stats.matches)
-
-	for id, r in pairs(unitRows) do
-		r.capL.Text = string.format("%d / %d", countPlaced(id), math.min(r.u.cap, r.limit))
+	getgenv().TD_UNLOAD = function()
+		alive = false
+		for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+		pcall(function() Library:Unload() end)
+		getgenv().TD_UNLOAD = nil
 	end
 
-	local rec = cfg.recordings[mapKey()]
-	recState.Text = recording and "● Recording" or (cfg.mode == "recorded" and "Replaying" or "Stopped")
-	recState.TextColor3 = recording and C.red or C.text
-	recMap.Text = tostring(G.gamemode or "—")
-	recCount.Text = recording and (#recSteps .. " (recording)") or tostring(rec and #rec or 0)
-	recBtn.Text = recording and "⏹  Stop and save" or "⏺  Record"
-	setRecColor(recording and C.red or C.accent)
-	renderSaved()
-	renderSteps()
-
-	local t = math.floor(os.clock() - startTime)
-	runtimeL.Text = string.format("%d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
-	matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
-	dungeonFloorL.Text = string.format("%s / reset after %d", tostring(G.isDungeon and dungeonFloor() or floorIndex(gameCall(function() return G.data.selectedFloorId end)) or "—"), cfg.dungeonStop)
-	dungeonPoolL.Text = tostring(gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) or 0)
-	snowL.Text = tostring(gameCall(function() return G.data:GetItemAmount("ChristmasEventCurrency26") end) or 0)
-	attendL.Text = tostring(gameCall(function() return math.floor(G.AttendanceManager:GetProgress(G.data, G.AttendanceManager:GetActiveTrack()) / 60) .. " min" end) or "—")
-	streakL.Text = tostring(gameCall(function() local tr = G.GiftManager:GetPrimaryTrack() return G.GiftManager:GetStreak(G.data, tr) .. " / " .. tr:GetMaxStreakDay() end) or "—")
-end
-
-bind(lp.Idled:Connect(function()
-	if not cfg.antiAfk then return end
-	pcall(function()
-		local vu = game:GetService("VirtualUser")
-		vu:CaptureController()
-		vu:ClickButton2(Vector2.new())
+	task.spawn(function()
+		while alive do
+			local ok, e = pcall(refresh)
+			if not ok then getgenv().TD_LASTERR = "panel: " .. tostring(e) end
+			task.wait(0.5)
+		end
 	end)
-end))
 
-getgenv().TD_UNLOAD = function()
-	alive = false
-	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
-	pcall(function() Library:Unload() end)
-	getgenv().TD_UNLOAD = nil
-end
-
-task.spawn(function()
-	while alive do
-		local ok, e = pcall(refresh)
-		if not ok then getgenv().TD_LASTERR = "panel: " .. tostring(e) end
-		task.wait(0.5)
-	end
-end)
-
-task.spawn(function()
-	while alive do
-		local ok, e = pcall(step)
-		fixIdentity()
-		if not ok then
-			getgenv().TD_LASTERR = "loop: " .. tostring(e)
-			status = "Error: " .. tostring(e)
-			task.wait(1)
-		end
-		task.wait(0.3)
-	end
-end)
-
-task.spawn(function()
-	local warnedFull = false
-	while alive do
-		if cfg.autoFish and G.serverType == "Lobby" then
-			local caught = gameCall(function() return G.data.recentFishCaught end) or 0
-			local limit = gameCall(function() return G.Item.Gamepass.MoreFishing:IsOwnedBy(G.player) end) and 200 or 100
-			if caught < limit then
-				warnedFull = false
-				fire("PlayerCatchFish")
-			elseif not warnedFull then
-				warnedFull = true
-				notify("Fishing", string.format("Daily limit reached (%d/%d)", caught, limit))
+	task.spawn(function()
+		while alive do
+			local ok, e = pcall(step)
+			fixIdentity()
+			if not ok then
+				getgenv().TD_LASTERR = "loop: " .. tostring(e)
+				status = "Error: " .. tostring(e)
+				task.wait(1)
 			end
+			task.wait(0.3)
 		end
-		task.wait(5.5)
-	end
-end)
+	end)
 
-task.spawn(function()
-	while alive do
-		if cfg.autoClaim and G.serverType == "Lobby" then claimTick() end
-		task.wait(15)
-	end
-end)
+	task.spawn(function()
+		local warnedFull = false
+		while alive do
+			if cfg.autoFish and G.serverType == "Lobby" then
+				local caught = gameCall(function() return G.data.recentFishCaught end) or 0
+				local limit = gameCall(function() return G.Item.Gamepass.MoreFishing:IsOwnedBy(G.player) end) and 200 or 100
+				if caught < limit then
+					warnedFull = false
+					fire("PlayerCatchFish")
+				elseif not warnedFull then
+					warnedFull = true
+					notify("Fishing", string.format("Daily limit reached (%d/%d)", caught, limit))
+				end
+			end
+			task.wait(5.5)
+		end
+	end)
 
-notify("Eze Hub loaded", "RightControl to hide the window")
+	task.spawn(function()
+		while alive do
+			if cfg.autoClaim and G.serverType == "Lobby" then claimTick() end
+			task.wait(15)
+		end
+	end)
+
+	notify("Eze Hub loaded", "RightControl to hide the window")
+end
+startUi()
