@@ -1,7 +1,7 @@
-local VERSION = "1.5.3"
+local VERSION = "1.6.0"
 local CFG_FILE = "vb_hub_cfg.json"
 
-local G = getgenv()
+local G = getgenv and getgenv() or _G
 local TOKEN = {}
 G.EzeVBToken = TOKEN
 if G.EzeVB and G.EzeVB.Unload then pcall(G.EzeVB.Unload) end
@@ -17,15 +17,23 @@ local LP = Players.LocalPlayer
 local Remotes = RS:WaitForChild("VBRemotes")
 local InputR = Remotes:WaitForChild("Input")
 local AimR = Remotes:FindFirstChild("Aim")
-local IC = require(RS:WaitForChild("VBClient"):WaitForChild("InputCtl"))
-local Config = require(RS:WaitForChild("VB"):WaitForChild("Config"))
-local BallMath = require(RS.VB:WaitForChild("BallMath"))
+local function say(text)
+	warn("[Eze Hub] " .. text)
+	pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Eze Hub", Text = text, Duration = 12 }) end)
+end
+local loaded, IC, Config, BallMath = pcall(function()
+	return require(RS:WaitForChild("VBClient"):WaitForChild("InputCtl")), require(RS:WaitForChild("VB"):WaitForChild("Config")), require(RS.VB:WaitForChild("BallMath"))
+end)
+if not loaded then
+	say("Your executor can't load this game's modules (require), so the hub can't run on it.")
+	return
+end
 
-local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62, aimStyle = "Open Spot", autoReload = true }
+local cfg = { silentAim = false, aimServe = true, curve = true, redirect = true, autoSpike = false, minCloseness = 0.6, autoThunderTap = false, thunderTapT = 0.43, azureHold = true, longReach = false, reachRange = 24, autoBump = false, autoDive = false, autoMove = false, jumpBoost = 1, instantTurn = false, autoApproach = false, jumpLead = 0.62, aimStyle = "Open Spot", autoReload = true, infStamina = false, snipeTech = false }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do if cfg[k] ~= nil then cfg[k] = v end end end)
-local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
+local function saveCfg() pcall(function() writefile(CFG_FILE, Http:JSONEncode(cfg)) end) end
 
-local S = { conns = {}, cfg = cfg, aimed = 0, autoSwings = 0, reachHits = 0, bumps = 0, dives = 0, spikeSpeed = 75, lastSpot = "-", lastLand = "-" }
+local S = { conns = {}, cfg = cfg, aimed = 0, autoSwings = 0, reachHits = 0, bumps = 0, dives = 0, spikeSpeed = 75, scanCost = 0, lastSpot = "-", lastLand = "-" }
 G.EzeVB = S
 local function alive() return G.EzeVB == S end
 local function conn(c) table.insert(S.conns, c) return c end
@@ -50,7 +58,7 @@ local function enemies(o, side, depth, hw)
 				local v = r.AssemblyLinearVelocity
 				local d = r.Position + Vector3.new(v.X, 0, v.Z) * REACT - o
 				if d.X * side > -1 and math.abs(d.X) < depth + 12 and math.abs(d.Z) < hw + 12 and math.abs(d.Y) < 40 then
-					table.insert(list, { p = Vector2.new(d.X * side, d.Z), air = r.Position.Y - o.Y > 5 })
+					table.insert(list, { x = d.X * side, z = d.Z, air = r.Position.Y - o.Y > 5 })
 				end
 			end
 		end
@@ -67,9 +75,10 @@ local function contactY(root, o)
 	if ok and type(bi) == "table" and bi.traj and (mode == "air" or mode == "serveAir") then
 		return BallMath.PosAt(bi.traj, workspace:GetServerTimeNow()).Y - o.Y
 	end
-	return root.Position.Y - o.Y + 4
+	return math.max(root.Position.Y - o.Y + 4, IC.Serving and 0 or 16)
 end
 
+local candX, candZ, candS = {}, {}, {}
 local function computeSpot()
 	local M, o, side, depth, hw = geo()
 	local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
@@ -79,32 +88,33 @@ local function computeSpot()
 	local cy = contactY(root, o)
 	local meters = Config.StudsToContactMeters(cy)
 	local minX = meters >= 4 and 2.5 or meters >= 3.6 and 4 or 7.6
-	local me = Vector2.new((root.Position.X - o.X) * side, root.Position.Z - o.Z)
+	local mx, mz = (root.Position.X - o.X) * side, root.Position.Z - o.Z
 	local speed = math.max(S.spikeSpeed, 30)
 	local netClear = Config.NetHeight + Config.Ball.Radius + 1.6
 	local serving = IC.Serving == true
 	if serving then minX = 16 end
 	local classic = serving or cfg.aimStyle == "Corners & Lines"
 	local high = not serving and meters >= 3.6
-	local best, bestScore
-	local cands = {}
-	local step = 1
+	if S.scanCost > 0.003 then S.coarse = true end
+	local step = S.coarse and 2 or 1
+	local n, bestI, bestScore = 0, nil, nil
 	local x = minX
 	while x <= ex + 0.001 do
+		local clears = serving or mx >= -0.5 or cy * x / (x - mx) >= netClear
+		local depthPart = (x - minX) / (ex - minX)
 		local z = -sz
 		while z <= sz + 0.001 do
-			local p = Vector2.new(math.min(x, ex), math.min(z, sz))
-			local flight = math.sqrt((p - me).Magnitude ^ 2 + cy * cy) / speed
-			local clears = me.X >= -0.5 or cy * p.X / (p.X - me.X) >= netClear
+			local flight = math.sqrt((x - mx) ^ 2 + (z - mz) ^ 2 + cy * cy) / speed
 			local reach, gap = 99, 60
-			for _, e in ipairs(foes) do
-				local d = (e.p - p).Magnitude
+			for i = 1, #foes do
+				local e = foes[i]
+				local d = math.sqrt((e.x - x) ^ 2 + (e.z - z) ^ 2)
 				if d < gap then gap = d end
-				local t = REACT + math.max(0, (e.p - p).Magnitude - 4.5) / RUN
-				if e.air and e.p.X < 5 then
-					local f = (e.p.X - me.X) / (p.X - me.X)
-					local miss = math.abs(me.Y + (p.Y - me.Y) * f - e.p.Y)
+				local t = REACT + math.max(0, d - 4.5) / RUN
+				if e.air and e.x < 5 then
+					local f = (e.x - mx) / (x - mx)
 					if f > 0 and f < 1 then
+						local miss = math.abs(mz + (z - mz) * f - e.z)
 						if miss < 3 then t = -1 end
 						gap = math.min(gap, miss * 2)
 					end
@@ -113,51 +123,56 @@ local function computeSpot()
 			end
 			local score
 			if classic then
-				score = math.min(gap, 16) + gap * 0.1 + 1.5 * (math.abs(p.Y) / sz) ^ 4
+				score = math.min(gap, 16) + gap * 0.1 + 1.5 * (math.abs(z) / sz) ^ 4
 				if high then
-					score += 4 * (1 - (p.X - minX) / (ex - minX))
+					score += 4 * (1 - depthPart)
 				else
-					score += 1.5 * (p.X / ex) ^ 4
+					score += 1.5 * (x / ex) ^ 4
 				end
 			else
 				score = math.min(reach - flight, SAFE) * 4 - flight
-				if high then score += 1.2 * (1 - (p.X - minX) / (ex - minX)) end
+				if high then score += 1.2 * (1 - depthPart) end
 			end
-			if not clears and not serving then score -= 100 end
-			if not bestScore or score > bestScore then best, bestScore = p, score end
-			table.insert(cands, { p = p, s = score })
-			z += step
+			if not clears then score -= 100 end
+			n += 1
+			candX[n], candZ[n], candS[n] = x, z, score
+			if not bestScore or score > bestScore then bestI, bestScore = n, score end
+			if z >= sz then break end
+			z = math.min(z + step, sz)
 		end
 		if x >= ex then break end
 		x = math.min(x + step, ex)
 	end
-	local tol = classic and 2.5 or 0.25
-	local pool = {}
-	for _, c in ipairs(cands) do
-		if c.s >= bestScore - tol then table.insert(pool, c.p) end
-	end
+	if not bestI then S.spot = nil return end
+	local floor = bestScore - (classic and 2.5 or 0.25)
 	local jump = S.jumpId or 0
 	if S.pickJump ~= jump or not S.pickSpot then
-		local fresh = {}
-		for _, q in ipairs(pool) do
-			if not S.lastPick or (q - S.lastPick).Magnitude > 8 then table.insert(fresh, q) end
+		local pool, fresh = {}, {}
+		for i = 1, n do
+			if candS[i] >= floor then
+				table.insert(pool, i)
+				if not S.lastPick or (candX[i] - S.lastPick.X) ^ 2 + (candZ[i] - S.lastPick.Y) ^ 2 > 64 then table.insert(fresh, i) end
+			end
 		end
 		local from = #fresh > 0 and fresh or pool
-		S.pickSpot = from[math.random(1, #from)]
+		local i = from[math.random(1, #from)]
+		S.pickSpot = Vector2.new(candX[i], candZ[i])
 		S.pickJump = jump
 	end
-	local near, nd = best, math.huge
-	for _, q in ipairs(pool) do
-		local d = (q - S.pickSpot).Magnitude
-		if d < nd then near, nd = q, d end
+	local px, pz, near, nd = S.pickSpot.X, S.pickSpot.Y, bestI, math.huge
+	for i = 1, n do
+		if candS[i] >= floor then
+			local d = (candX[i] - px) ^ 2 + (candZ[i] - pz) ^ 2
+			if d < nd then near, nd = i, d end
+		end
 	end
-	best = near
-	S.pickSpot = best
-	local out = best.Y >= 0 and 1 or -1
-	S.spot = Vector3.new(o.X + best.X * side, o.Y, o.Z + best.Y)
+	local bx, bz = candX[near], candZ[near]
+	S.pickSpot = Vector2.new(bx, bz)
+	local out = bz >= 0 and 1 or -1
+	S.spot = Vector3.new(o.X + bx * side, o.Y, o.Z + bz)
 	S.pitch = Config.ComputeAimPitchRad(root.Position, S.spot)
-	S.curveFrom = best.X >= 12 and Vector3.new(o.X + (best.X - 12) * side, o.Y, o.Z + best.Y + out * 10) or nil
-	S.lastSpot = string.format("depth %.1f, side %.1f, contact %.2fm", best.X, best.Y, meters)
+	S.curveFrom = bx >= 12 and Vector3.new(o.X + (bx - 12) * side, o.Y, o.Z + bz + out * 10) or nil
+	S.lastSpot = string.format("depth %.1f, side %.1f, contact %.2fm", bx, bz, meters)
 end
 
 local function faceDir()
@@ -168,15 +183,27 @@ local function faceDir()
 	return d.Magnitude > 0.1 and d.Unit or nil, root
 end
 
+local canAim = hookmetamethod ~= nil and getnamecallmethod ~= nil
+
+local function attacking()
+	if IC.GetMode() ~= "ground" then return true end
+	local M, bi = IC.Match, IC.BallInfo()
+	return M and type(bi) == "table" and bi.live and bi.team == M.myTeam and bi.toPlay == M.myTeam and (bi.touches or 0) >= 1 and (bi.touches or 0) < 3 and bi.lastHitter ~= LP.Character
+end
+
 conn(RunService.Heartbeat:Connect(function()
-	if not cfg.silentAim then return end
+	if not cfg.silentAim or not canAim then S.attacking = false return end
 	local now = os.clock()
 	local grounded = not IC.GetMode or IC.GetMode() == "ground"
-	if not grounded and S.wasGrounded then
+	local okA, att = pcall(attacking)
+	att = okA and att and true or false
+	if att and not S.attacking then
 		S.lastPick = S.pickSpot
 		S.jumpId = (S.jumpId or 0) + 1
 		S.scanT = 0
 	end
+	if not grounded and S.wasGrounded then S.scanT = 0 end
+	S.attacking = att
 	S.wasGrounded = grounded
 	local serving = IC.Serving == true
 	if serving and not S.wasServing then
@@ -185,10 +212,11 @@ conn(RunService.Heartbeat:Connect(function()
 		S.scanT = 0
 	end
 	S.wasServing = serving
-	local rate = grounded and 0.25 or 0.05
-	if now - (S.scanT or 0) >= rate then
+	local rate = math.max(grounded and 0.25 or 0.05, S.scanCost * 20)
+	if (S.attacking or serving) and now - (S.scanT or 0) >= rate then
 		S.scanT = now
 		pcall(computeSpot)
+		S.scanCost = S.scanCost * 0.5 + (os.clock() - now) * 0.5
 	end
 	local dir, root = faceDir()
 	S.dir = dir
@@ -219,6 +247,8 @@ local function reachBounds(char, root, M)
 end
 
 local reaching = false
+local function sniping() return cfg.snipeTech and S.hasSnipe == true end
+local function useReach() return cfg.longReach or sniping() end
 local function reachSwing(root, traj, M, mods, reach, low, high, press)
 	reaching = true
 	swung = true
@@ -251,14 +281,14 @@ local function longReachReady(traj, root, M, reach, low, high)
 	end
 	local bp = BallMath.PosAt(traj, now)
 	local dy = bp.Y - root.Position.Y
-	return Vector3.new(bp.X - root.Position.X, 0, bp.Z - root.Position.Z).Magnitude <= cfg.reachRange and dy >= low and dy <= high, dy
+	return Vector3.new(bp.X - root.Position.X, 0, bp.Z - root.Position.Z).Magnitude <= (sniping() and 30 or cfg.reachRange) and dy >= low and dy <= high, dy
 end
 
 local origDown, origUp = IC.PrimaryDown, IC.PrimaryUp
 local heldUp = false
 IC.PrimaryDown = function(...)
 	local args = table.pack(...)
-	if alive() and cfg.longReach and not cfg.autoSpike and not reaching and IC.GetMode and IC.GetMode() == "air" then
+	if alive() and useReach() and not cfg.autoSpike and not reaching and IC.GetMode and IC.GetMode() == "air" then
 		local ok, bi = pcall(IC.BallInfo)
 		local M = IC.Match
 		local char = LP.Character
@@ -290,7 +320,7 @@ conn(RunService.Heartbeat:Connect(function()
 		if azHold then azHold = nil pcall(IC.PrimaryUp) end
 		return
 	end
-	if swung or not IC.Enabled or not (cfg.autoSpike or cfg.longReach) then return end
+	if swung or not IC.Enabled or not (cfg.autoSpike or useReach()) then return end
 	local ok, bi = pcall(IC.BallInfo)
 	if not ok or type(bi) ~= "table" then return end
 	local M = IC.Match
@@ -350,7 +380,7 @@ conn(RunService.Heartbeat:Connect(function()
 	local best = ideal or (q >= cfg.minCloseness and qn < q)
 	local leaving = q > 0.05 and qn <= 0.01
 
-	if cfg.longReach and cfg.autoSpike and q <= 0 and not reaching and longReachReady(traj, root, M, reach, low, high) then
+	if useReach() and cfg.autoSpike and q <= 0 and not reaching and longReachReady(traj, root, M, reach, low, high) then
 		local mid = (low + high) / 2
 		local nx = BallMath.PosAt(traj, now + 1 / 30).Y - (root.Position.Y + vel.Y / 30)
 		local _, dy = longReachReady(traj, root, M, reach, low, high)
@@ -425,31 +455,48 @@ local function trackSpeed()
 	end
 end
 
-local oldNC
-oldNC = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-	if (self == InputR or (AimR and self == AimR)) and alive() and not checkcaller() and getnamecallmethod() == "FireServer" then
-		local verb, vec, opts = ...
-		local spot = S.spot
-		if cfg.silentAim and spot and typeof(vec) == "Vector3" and (AIM_VERBS[verb] or (cfg.aimServe and verb == "bump" and IC.Serving and IC.Tossed)) then
-			if type(opts) == "table" and verb ~= "bump" then
-				if S.dir then opts.airFaceXZ = S.dir end
-				if S.pitch then opts.airPitchRad = S.pitch end
-			end
-			if verb == "spike" or verb == "bump" then
-				S.aimed += 1
-				if type(opts) == "table" and not opts.dumpSpike then
-					opts.curveFrom = cfg.curve and S.hasCurve and S.curveFrom or nil
-				end
-				if verb == "spike" then
-					task.spawn(trackSpeed)
-					if cfg.redirect and S.hasCurve then task.spawn(redirect) end
-				end
-			end
-			return oldNC(self, verb, spot, opts, select(4, ...))
+local function rewrite(self, verb, vec, opts)
+	local spot = S.spot
+	if not alive() or not cfg.silentAim or not spot or typeof(vec) ~= "Vector3" then return end
+	if not AIM_VERBS[verb] and not (cfg.aimServe and verb == "bump" and IC.Serving and IC.Tossed) then return end
+	if type(opts) == "table" and verb ~= "bump" then
+		if S.dir then opts.airFaceXZ = S.dir end
+		if S.pitch then opts.airPitchRad = S.pitch end
+	end
+	if verb == "spike" or verb == "bump" then
+		S.aimed += 1
+		if type(opts) == "table" and not opts.dumpSpike then
+			opts.curveFrom = cfg.curve and S.hasCurve and S.curveFrom or nil
+		end
+		if verb == "spike" then
+			task.defer(trackSpeed)
+			if cfg.redirect and S.hasCurve then task.defer(redirect) end
 		end
 	end
-	return oldNC(self, ...)
-end))
+	return spot
+end
+
+if canAim then
+	local box = G.EzeVBBox
+	if not box then
+		box = {}
+		local wrap = newcclosure or function(f) return f end
+		local oldNC
+		local ok, err = pcall(function()
+			oldNC = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+				if box.rewrite and (self == box.input or self == box.aim) and getnamecallmethod() == "FireServer" then
+					local verb, vec, opts = ...
+					local good, spot = pcall(box.rewrite, self, verb, vec, opts)
+					if good and spot then return oldNC(self, verb, spot, opts, select(4, ...)) end
+				end
+				return oldNC(self, ...)
+			end))
+		end)
+		if ok and oldNC then G.EzeVBBox = box else canAim = false warn("[Eze Hub] hook failed: " .. tostring(err)) end
+	end
+	box.input, box.aim, box.rewrite = InputR, AimR, rewrite
+end
+if not canAim then say("Silent Aim is off: your executor doesn't support hookmetamethod. Everything else still works.") end
 
 local moveGoal, moveT = nil, 0
 RunService:BindToRenderStep("EzeVBMove", Enum.RenderPriority.Last.Value, function()
@@ -482,12 +529,14 @@ conn(RunService.Heartbeat:Connect(function()
 	local mods = Config.ComputeTraitModifiers(char) or {}
 	local thunder = mods.hasThunder and not mods.hasJumpControl
 	local spot = Vector3.new(p.X - side * 1, 0, p.Z)
+	local snipe = sniping()
+	if snipe then spot = Vector3.new(M.origin.X - side * math.min((M.depth or 33.5) - 1, math.abs(p.X - M.origin.X) + 27), 0, p.Z) end
 	local lead = cfg.jumpLead + (thunder and 0.44 or 0)
 	local runUp = mods.hasBeastPounce and 14 or 0
 	local goal = (runUp > 0 and dt > lead + 0.75) and spot - Vector3.new(side * runUp, 0, 0) or spot
 	moveGoal, moveT = goal, os.clock()
 	local flat = Vector2.new(spot.X - root.Position.X, spot.Z - root.Position.Z).Magnitude
-	if dt <= lead and flat < 4 then
+	if dt <= lead and (flat < 4 or snipe and (M.origin.X - root.Position.X) * side > 13) then
 		approachJumped = os.clock()
 		task.spawn(function()
 			local fwd = S.dir or Vector3.new(side, 0, 0)
@@ -510,17 +559,8 @@ conn(RunService.Heartbeat:Connect(function()
 end))
 
 local origStep = Config.StepAirFacingXZ
-local function attacking()
-	if IC.GetMode() ~= "ground" then return true end
-	local M = IC.Match
-	local ok, bi = pcall(IC.BallInfo)
-	return M and ok and type(bi) == "table" and bi.live and bi.team == M.myTeam and bi.toPlay == M.myTeam and (bi.touches or 0) >= 1 and (bi.touches or 0) < 3 and bi.lastHitter ~= LP.Character
-end
 Config.StepAirFacingXZ = function(cur, desired, ...)
-	if alive() and cfg.silentAim and S.dir and not IC.Serving then
-		local ok, att = pcall(attacking)
-		if ok and att then desired = S.dir end
-	end
+	if S.attacking and S.dir and alive() and cfg.silentAim and not IC.Serving then desired = S.dir end
 	return origStep(cur, desired, ...)
 end
 
@@ -537,14 +577,36 @@ local function applyTurn()
 end
 applyTurn()
 
+local function incoming(M, bi, o)
+	local side = M.myTeam == 1 and -1 or 1
+	if bi.team == M.myTeam or (bi.team == nil and M.mode ~= "practice") then return end
+	local mates = M.teams and M.teams[M.myTeam]
+	for _, m in ipairs(mates and mates.members or {}) do
+		if m.char and m.char == bi.lastHitter then return end
+	end
+	local now = workspace:GetServerTimeNow()
+	if bi.team == nil and (BallMath.PosAt(bi.traj, now).X - o.X) * side > 0 then return end
+	for _, h in ipairs({ 2.45, 1.35, 0.85, 3.6 }) do
+		local tt = BallMath.TimeToHeight(bi.traj, o.Y + h)
+		local left = tt and bi.traj.T + tt - now
+		if left and left >= -0.07 then
+			local p = BallMath.PosAt(bi.traj, math.max(now, now + left))
+			if (p.X - o.X) * side >= 0.45 then return p, math.max(left, 0) end
+			return
+		end
+	end
+end
+
 conn(RunService.Heartbeat:Connect(function()
+	if cfg.infStamina and IC.GetStamina and IC.SetStaminaForTest and IC.GetStamina() < 1 then IC.SetStaminaForTest(1) end
 	local char = LP.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not root or not hum then return end
 	if os.clock() - (S.modsT or 0) > 0.5 then
 		S.modsT = os.clock()
-		S.hasCurve = (Config.ComputeTraitModifiers(char) or {}).hasCurve == true
+		local mods = Config.ComputeTraitModifiers(char) or {}
+		S.hasCurve, S.hasSnipe = mods.hasCurve == true, mods.hasSnipe == true
 	end
 	if cfg.instantTurn ~= S.turnOn then S.turnOn = cfg.instantTurn applyTurn() end
 
@@ -562,11 +624,11 @@ conn(RunService.Heartbeat:Connect(function()
 	local M = IC.Match
 	local ok, bi = pcall(IC.BallInfo)
 	if not M or not M.origin or not ok or type(bi) ~= "table" or not bi.live or not bi.traj then return end
-	if bi.toPlay ~= M.myTeam or (bi.team == M.myTeam and (bi.touches or 0) > 0) then return end
-	if IC.GetMode() ~= "ground" then return end
-	local far = IC._findIncomingDefendSpot(root, 3)
-	if cfg.autoMove and far then moveGoal, moveT = far, os.clock() end
-	local near = IC._findIncomingDefendSpot(root, 0.42)
+	if bi.toPlay ~= M.myTeam or IC.GetMode() ~= "ground" then return end
+	local land, left = incoming(M, bi, M.origin)
+	if not land then return end
+	if cfg.autoMove and left <= 3 then moveGoal, moveT = land, os.clock() end
+	local near = left <= 0.42 and land
 	local flat = function(p) return Vector2.new(p.X - root.Position.X, p.Z - root.Position.Z).Magnitude end
 	if cfg.autoBump and near and flat(near) < 4.6 then
 		busy = true
@@ -584,15 +646,16 @@ conn(RunService.Heartbeat:Connect(function()
 		end)
 		return
 	end
-	local soon = IC._findIncomingDefendSpot(root, 0.75)
-	if cfg.autoDive and soon and os.clock() - lastDive > 1.2 then
-		local d = flat(soon)
-		if d >= 5 and d <= 22 then
+	if cfg.autoDive and left <= 1.2 and os.clock() - lastDive > 0.8 then
+		local d = flat(land)
+		local walk = hum.WalkSpeed * math.max(left - 0.05, 0)
+		if d < 5 or d - 4.5 <= walk or d > 28 then return end
+		moveGoal, moveT = land, os.clock()
+		if left <= 0.42 then
 			lastDive = os.clock()
 			busy = true
-			local dir = Vector3.new(soon.X - root.Position.X, 0, soon.Z - root.Position.Z).Unit
+			local dir = Vector3.new(land.X - root.Position.X, 0, land.Z - root.Position.Z).Unit
 			root.CFrame = CFrame.lookAt(root.Position, root.Position + dir)
-			moveGoal, moveT = soon, os.clock()
 			task.spawn(function()
 				task.wait()
 				pcall(IC.Dive)
@@ -635,9 +698,14 @@ end
 local function liveLabel(sec, getText)
 	local l = sec:Label({ name = getText() })
 	task.spawn(function()
+		local shown
 		while alive() do
-			pcall(l.set, getText())
-			task.wait(0.25)
+			local ok, text = pcall(getText)
+			if ok and text ~= shown then
+				shown = text
+				pcall(l.set, text)
+			end
+			task.wait(0.3)
 		end
 	end)
 end
@@ -678,6 +746,7 @@ local dsec = def:Section({ name = "Receive", side = "left" })
 toggle(dsec, "Auto Bump", "autoBump")
 toggle(dsec, "Auto Dive", "autoDive")
 toggle(dsec, "Auto Move To Ball", "autoMove")
+toggle(dsec, "Infinite Stamina", "infStamina")
 dsec:Label({ name = "Bump passes the ball when it reaches you, Dive throws you at balls you can't walk to, Move runs you to where the ball will drop." })
 liveLabel(dsec, function() return "Bumps: " .. S.bumps .. "  |  Dives: " .. S.dives end)
 
@@ -686,6 +755,9 @@ local th = styleTab:Section({ name = "Thunder", side = "left" })
 toggle(th, "Auto Double-Tap (perfect)", "autoThunderTap")
 th:Slider({ name = "Second Tap Delay (s)", min = 0.36, max = 0.52, default = cfg.thunderTapT, decimals = 2, Callback = setCfg("thunderTapT") })
 th:Label({ name = "Tap jump once. The hub presses the second tap at the perfect moment for the +48% Thunder jump." })
+local sn = styleTab:Section({ name = "Snipe", side = "left" })
+toggle(sn, "Snipe Tech", "snipeTech")
+sn:Label({ name = "Snipe trait only: jump far from the net and the hub snaps you to the ball for the hit, so you get the long-distance power up close. With Auto Approach on it runs back and jumps for you." })
 local az = styleTab:Section({ name = "Azure / Movement", side = "right" })
 toggle(az, "Azure Charge + Release", "azureHold")
 az:Label({ name = "With Auto Spike Timing on: starts charging as you take off and releases in the Dragon zone at the best contact, before the hover runs out." })
@@ -694,7 +766,7 @@ liveLabel(az, function()
 	local char = LP.Character
 	local mods = char and Config.ComputeTraitModifiers(char) or {}
 	local list = {}
-	for _, k in ipairs({ "hasThunder", "hasAngelicGrace", "hasCurve", "hasBeastPounce", "hasRazorWind" }) do
+	for _, k in ipairs({ "hasThunder", "hasAngelicGrace", "hasCurve", "hasBeastPounce", "hasRazorWind", "hasSnipe" }) do
 		if mods[k] then table.insert(list, (k:gsub("has", ""))) end
 	end
 	return "Your traits: " .. (#list > 0 and table.concat(list, ", ") or "none") .. "  |  Thunder taps: " .. S.thunderTaps
@@ -709,6 +781,7 @@ actions:Button({ name = "Unload Script", Callback = function() S.Unload() end })
 
 function S.Unload()
 	if G.EzeVB == S then G.EzeVB = nil end
+	if G.EzeVBBox and G.EzeVBBox.rewrite == rewrite then G.EzeVBBox.rewrite = nil end
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() RunService:UnbindFromRenderStep("EzeVBMove") end)
 	IC.PrimaryDown, IC.PrimaryUp = origDown, origUp
