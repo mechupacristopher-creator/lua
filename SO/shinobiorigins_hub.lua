@@ -1,6 +1,6 @@
-local VERSION = "1.0.5"
+local VERSION = "1.0.6"
 
-local G = getgenv()
+local G = getgenv and getgenv() or _G
 local TOKEN = {}
 G.EzeSOToken = TOKEN
 local prev = G.EzeSO and G.EzeSO.cfg
@@ -15,15 +15,48 @@ local HttpService = game:GetService("HttpService")
 local CollectionService = game:GetService("CollectionService")
 local LP = Players.LocalPlayer
 
-local client = LP:WaitForChild("PlayerScripts"):WaitForChild("client", 120)
-if not client or G.EzeSOToken ~= TOKEN then return end
-local function need(parent, ...)
+local setId = setthreadidentity or setidentity or setthreadcontext
+local getId = getthreadidentity or getidentity or getthreadcontext
+local gotId, startId = pcall(getId)
+if not gotId or type(startId) ~= "number" then startId = 8 end
+
+local function giveUp(text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Eze Hub", Text = text, Duration = 15 })
+	end)
+	error(text, 0)
+end
+
+local function load(mod)
+	local ok, res = pcall(require, mod)
+	if ok or not setId then return ok, res end
+	pcall(setId, 2)
+	local ok2, res2 = pcall(require, mod)
+	pcall(setId, startId)
+	if ok2 then return ok2, res2 end
+	return false, res
+end
+
+local function fetch(parent, ...)
 	local cur = parent
 	for _, name in ipairs({ ... }) do
-		cur = cur and cur:WaitForChild(name, 60)
+		cur = cur:WaitForChild(name, 60)
+		if not cur then return nil, "Shinobi Origins changed (" .. table.concat({ ... }, ".") .. " is gone). The hub needs an update." end
 	end
-	return cur and require(cur)
+	local ok, res = load(cur)
+	if ok and type(res) == "table" then return res end
+	return nil, "Your executor can't open the game's scripts (require). Try another executor. " .. table.concat({ ... }, ".") .. ": " .. tostring(res)
 end
+
+local function need(...)
+	local mod, problem = fetch(...)
+	if not mod then giveUp(problem) end
+	return mod
+end
+
+local client = LP:WaitForChild("PlayerScripts"):WaitForChild("client", 120)
+if G.EzeSOToken ~= TOKEN then return end
+if not client then giveUp("Shinobi Origins hasn't finished loading. Press Play, then run the hub again.") end
 local N = need(RS, "network")
 local St = need(client, "ui", "state")
 local Combat = need(client, "combat")
@@ -35,10 +68,12 @@ local Dash = need(client, "dash")
 local CM = need(RS, "shared", "config", "combat")
 local Quests = need(RS, "shared", "config", "quests")
 local Progression = need(RS, "shared", "config", "progression")
-local BossConfig = need(RS, "shared", "config", "bosses")
-local SkillTree = need(RS, "shared", "config", "skill_tree")
-pcall(setthreadidentity, 8)
+local BossConfig = fetch(RS, "shared", "config", "bosses")
+local SkillTree = fetch(RS, "shared", "config", "skill_tree")
+pcall(setId, 8)
 if G.EzeSOToken ~= TOKEN then return end
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
+if G.EzeSOToken ~= TOKEN then pcall(function() Library:Unload() end) return end
 
 local cfg = {
 	autoQuest = false, autoFarm = false, bossFarm = false, bossName = "Any",
@@ -57,8 +92,8 @@ local cfg = {
 	antiAfk = true,
 }
 local CFG_FILE = "shinobiorigins_hub_cfg.json"
-if type(prev) ~= "table" and isfile and isfile(CFG_FILE) then
-	local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
+if type(prev) ~= "table" then
+	local ok, saved = pcall(function() return isfile(CFG_FILE) and HttpService:JSONDecode(readfile(CFG_FILE)) end)
 	if ok and type(saved) == "table" then prev = saved end
 end
 if type(prev) == "table" then
@@ -234,9 +269,20 @@ end
 
 S.aimTarget = nil
 
+local blocked = {}
+local function put(mod, key, fn)
+	local function set() mod[key] = fn end
+	if pcall(set) then return true end
+	pcall(setreadonly, mod, false)
+	return (pcall(set))
+end
+local function hook(mod, key, feature, fn)
+	if type(mod[key]) ~= "function" or not put(mod, key, fn) then table.insert(blocked, feature) end
+end
+
 G.EzeSOOrigHitbox = G.EzeSOOrigHitbox or CM.targets_in_hitbox
 local origHitbox = G.EzeSOOrigHitbox
-CM.targets_in_hitbox = function(myChar, root, style, move, ...)
+hook(CM, "targets_in_hitbox", "Hitbox Expander", function(myChar, root, style, move, ...)
 	local list = origHitbox(myChar, root, style, move, ...)
 	local s = G.EzeSO
 	local above = s and s.cfg.fromAbove and s.aimTarget
@@ -251,17 +297,17 @@ CM.targets_in_hitbox = function(myChar, root, style, move, ...)
 		if r and not seen[m] and (r.Position - root.Position).Magnitude <= reach then table.insert(list, m) end
 	end
 	return list
-end
+end)
 
 G.EzeSOOrigPoint = G.EzeSOOrigPoint or Aim.point
 local origPoint = G.EzeSOOrigPoint
-Aim.point = function(...)
+hook(Aim, "point", "Jutsu Aim", function(...)
 	local s = G.EzeSO
 	local t = s and s.aimTarget
 	local r = t and rootOf(t)
 	if r then return r.Position end
 	return origPoint(...)
-end
+end)
 
 local function react(model)
 	local myChar, root = me()
@@ -287,7 +333,7 @@ end
 
 G.EzeSOOrigUse = G.EzeSOOrigUse or St.use_skill
 local origUse = G.EzeSOOrigUse
-St.use_skill = function(id, ...)
+hook(St, "use_skill", "Turn To Target", function(id, ...)
 	local s = G.EzeSO
 	local r = s and s.aimTarget and rootOf(s.aimTarget)
 	local _, root = me()
@@ -296,17 +342,17 @@ St.use_skill = function(id, ...)
 		if (flat - root.Position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(root.Position, flat) end
 	end
 	return origUse(id, ...)
-end
+end)
 
 G.EzeSOOrigSwing = G.EzeSOOrigSwing or CombatFx.swing
 local origSwing = G.EzeSOOrigSwing
-CombatFx.swing = function(character, ...)
+hook(CombatFx, "swing", "Auto Block and Auto Dash", function(character, ...)
 	local s = G.EzeSO
 	if s and (s.cfg.autoBlock or s.cfg.autoDash) and typeof(character) == "Instance" then
 		task.spawn(react, character)
 	end
 	return origSwing(character, ...)
-end
+end)
 
 local function swing(target)
 	local myChar, root = me()
@@ -461,7 +507,11 @@ local function questStep(stillOn)
 		local function itemPos() return it.Parent and it:GetPivot().Position end
 		if travelTo(itemPos, 3, stillOn) then
 			local pr = it:FindFirstChildWhichIsA("ProximityPrompt", true)
-			if pr and fireproximityprompt then pcall(fireproximityprompt, pr) end
+			if pr and not (fireproximityprompt and pcall(fireproximityprompt, pr)) then
+				pr:InputHoldBegin()
+				task.wait(pr.HoldDuration + 0.2)
+				pr:InputHoldEnd()
+			end
 			task.wait(0.8)
 		end
 		return
@@ -611,6 +661,13 @@ conn(LP.Idled:Connect(function()
 	end)
 end))
 
+local function guiParent()
+	local ok, p = pcall(function() return gethui() end)
+	if ok and p then return p end
+	ok, p = pcall(function() local c = game:GetService("CoreGui") c:GetChildren() return c end)
+	return ok and p or LP:WaitForChild("PlayerGui")
+end
+
 local function espFor(m, color, text)
 	local e = S.esp[m]
 	if not e then
@@ -621,6 +678,7 @@ local function espFor(m, color, text)
 		bb.Size = UDim2.fromOffset(220, 40)
 		bb.StudsOffset = Vector3.new(0, 3.5, 0)
 		bb.AlwaysOnTop = true
+		bb.ResetOnSpawn = false
 		local tl = Instance.new("TextLabel")
 		tl.BackgroundTransparency = 1
 		tl.Size = UDim2.fromScale(1, 1)
@@ -635,7 +693,8 @@ local function espFor(m, color, text)
 	e.hl.Adornee = m
 	e.hl.OutlineColor = color
 	e.hl.FillColor = color
-	e.hl.Parent = gethui and gethui() or game:GetService("CoreGui")
+	S.gui = S.gui or guiParent()
+	e.hl.Parent = S.gui
 	e.bb.Adornee = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart", true)
 	e.bb.Parent = e.hl.Parent
 	e.tl.TextColor3 = color
@@ -686,8 +745,6 @@ task.spawn(function()
 	end
 end)
 
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
-if not alive() then pcall(function() Library:Unload() end) return end
 S.lib = Library
 
 local function setCfg(key) return function(v) cfg[key] = v end end
@@ -804,10 +861,10 @@ end)
 function S.Unload()
 	if G.EzeSO == S then G.EzeSO = nil end
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
-	if G.EzeSOOrigHitbox then CM.targets_in_hitbox = G.EzeSOOrigHitbox end
-	if G.EzeSOOrigPoint then Aim.point = G.EzeSOOrigPoint end
-	if G.EzeSOOrigSwing then CombatFx.swing = G.EzeSOOrigSwing end
-	if G.EzeSOOrigUse then St.use_skill = G.EzeSOOrigUse end
+	if G.EzeSOOrigHitbox then put(CM, "targets_in_hitbox", G.EzeSOOrigHitbox) end
+	if G.EzeSOOrigPoint then put(Aim, "point", G.EzeSOOrigPoint) end
+	if G.EzeSOOrigSwing then put(CombatFx, "swing", G.EzeSOOrigSwing) end
+	if G.EzeSOOrigUse then put(St, "use_skill", G.EzeSOOrigUse) end
 	pcall(Chakra.hold, false)
 	clearEsp(true)
 	local myChar = LP.Character
@@ -830,3 +887,6 @@ task.spawn(function()
 	end
 end)
 Library:create_notification({ name = "Eze Hub loaded - RightControl to toggle", duration = 4 })
+if #blocked > 0 then
+	Library:create_notification({ name = "Won't work here: " .. table.concat(blocked, ", "), duration = 10 })
+end
