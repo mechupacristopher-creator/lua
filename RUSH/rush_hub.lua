@@ -1,4 +1,4 @@
-local VERSION = "1.5.2"
+local VERSION = "1.6.1"
 
 local G = getgenv and getgenv() or _G
 local TOKEN = {}
@@ -1126,7 +1126,7 @@ S.chain, S.move = chain, move
 local function stopChain()
 	if not chain.active then return end
 	chain.active, chain.target, chain.move, chain.climb, chain.route = false, nil, nil, nil, nil
-	chain.airAt = nil
+	chain.airAt, chain.kick, chain.kickUntil = nil, nil, nil
 	pcall(crouchTap, false)
 	if move.slideFn and debug.getupvalue(move.slideFn, 1) == true and GunModule.cancelSlide then pcall(GunModule.cancelSlide) end
 	setChainState("ground")
@@ -1175,6 +1175,82 @@ local function climbStep(c, root, now, sliding, grounded)
 	return true
 end
 
+local KICK_REACH = 10
+
+local function kickParams()
+	local params = HitDetection.worldOnly()
+	params.CollisionGroup = "Default"
+	return params
+end
+
+local function kickWall(pos, want, params)
+	local best, bestScore
+	for deg = 0, 330, 30 do
+		local look = spin(want, deg)
+		local hit = workspace:Raycast(pos, look * KICK_REACH, params)
+		if hit and math.abs(hit.Normal.Y) < 0.25 then
+			local out = flat(hit.Normal).Unit
+			local gap = flat(pos - hit.Position):Dot(out)
+			local facing = math.abs(want:Dot(out))
+			local score = -gap - facing * 5
+			if facing < 0.75 and (not bestScore or score > bestScore)
+				and workspace:Raycast(pos + Vector3.new(0, 3.5, 0), out * -(gap + 1.5), params)
+				and not workspace:Raycast(pos, Vector3.new(0, 5, 0), params)
+				and not voidUnder(hit.Position + out * 9 + want * 5, params) then
+				best, bestScore = out, score
+			end
+		end
+	end
+	return best
+end
+
+local function kickStep(k, root, want, now, sliding, grounded)
+	local vel = root.AssemblyLinearVelocity
+	local params = kickParams()
+	local hit = workspace:Raycast(root.Position, k.out * -(KICK_REACH + 4), params)
+	local turnedAway = cfg.keysWin and chain.lastKeys and math.abs(chain.lastKeys:Dot(k.out)) > 0.8
+	if not hit or turnedAway or now - k.at > 0.7 or (grounded and now - k.at > 0.2) then
+		chain.kick = nil
+		return false
+	end
+	if sliding then GunModule.cancelSlide() end
+	local along = want - k.out * want:Dot(k.out)
+	along = along.Magnitude > 0.1 and along.Unit or Vector3.zero
+	if (root.Position - hit.Position):Dot(k.out) < 3.2 and not grounded then
+		root.AssemblyLinearVelocity = along * 38 + Vector3.new(0, vel.Y, 0)
+		chain.kick = nil
+		if wallJump() then
+			chain.walls += 1
+			chain.wallAt, chain.kickUntil, chain.kickDir = now, now + 0.26, (k.out + along * 0.9).Unit
+			setChainState("air")
+		else
+			chain.kickBan = now + 0.8
+		end
+		return true
+	end
+	local push = (along * 0.6 - k.out).Unit * 55
+	root.AssemblyLinearVelocity = Vector3.new(push.X, vel.Y, push.Z)
+	chain.move = push.Unit
+	return true
+end
+
+local function tryKick(root, hum, want, now, sliding, grounded)
+	if not cfg.chainWalls or chain.wantClimb or chain.walls >= 2 or now < (chain.kickBan or 0) or now - chain.wallAt < (grounded and 0.8 or 0.3) or now < (chain.kickLook or 0) then return false end
+	if chain.mode == "route" and (chain.goalDist or 0) < 12 then return false end
+	chain.kickLook = now + 0.08
+	local params = kickParams()
+	local out = kickWall(root.Position, want, params)
+	if not out then return false end
+	chain.kick = { out = out, at = now }
+	crouchTap(false)
+	setChainState("air")
+	if grounded then
+		if sliding then GunModule.slideJump() end
+		GunModule.jump(hum)
+	end
+	return true
+end
+
 local function chainStep(dt)
 	local char = LP.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1199,6 +1275,13 @@ local function chainStep(dt)
 	local alpha = locked and 1 or 1 - math.exp(-dt * 12)
 
 	if chain.climb and climbStep(chain.climb, root, now, sliding, grounded) then return end
+	if grounded and now - chain.wallAt > 0.2 then chain.walls = 0 end
+	if chain.kick and kickStep(chain.kick, root, dir, now, sliding, grounded) then return end
+	if now < (chain.kickUntil or 0) and not grounded then
+		chain.move = chain.kickDir
+		return
+	end
+	if tryKick(root, hum, cfg.keysWin and chain.lastKeys or dir, now, sliding, grounded) then return end
 	local c = chain.wantClimb
 	if c and grounded and c.gap < (sliding and 9 or 5) then
 		c.at, c.jumps, c.wallAt = now, 0, now
@@ -1226,7 +1309,6 @@ local function chainStep(dt)
 	if sliding then
 		if chain.state ~= "slide" then
 			setChainState("slide")
-			chain.walls = 0
 		end
 		crouchTap(false)
 		if switched and grounded and not stale and (chain.mode == "route" or (chain.dodges % cfg.dodgeJump ~= 0)) then
@@ -1282,14 +1364,6 @@ local function chainStep(dt)
 		if turned.Magnitude > 0.05 then
 			turned = turned.Unit * speed
 			root.AssemblyLinearVelocity = Vector3.new(turned.X, vel.Y, turned.Z)
-		end
-	end
-	if cfg.chainWalls and (not cfg.circle or ((chain.tight or chain.threat) and chain.mode ~= "route")) and chain.walls < 2 and now - chain.wallAt > 0.35 and now - chain.since > 0.08 then
-		if wallJump() then
-			chain.walls, chain.wallAt = chain.walls + 1, now
-			crouchTap(false)
-			setChainState("air")
-			return
 		end
 	end
 	local wait = now - chain.wallAt < 0.3 and 0.28 or 0.1
