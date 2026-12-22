@@ -1,4 +1,4 @@
-local VERSION = "1.0.0"
+local VERSION = "1.5.0"
 
 local G = getgenv and getgenv() or _G
 local TOKEN = {}
@@ -25,6 +25,7 @@ local cfg = {
 	skins = false, wraps = {}, models = {},
 	noJumpCd = false, noWallLimit = false, noSlideCd = false, airJumps = 0,
 	autoBhop = false, speedBoost = false, speedMult = 1.1, slideBoost = false, slideSpeed = 72,
+	chain = false, chainKey = "X", chainSlide = 0.18, chainTaps = 2, chainWalls = true, circle = false, circleDist = 8, circleRange = 120, circleLook = false, circleFlip = true, dodgeTime = 0.12, dodgeJump = 7, keysWin = true, climbJumps = 2,
 }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
@@ -35,7 +36,7 @@ if isfile and isfile(CFG_FILE) then
 	end
 end
 
-local S = { cfg = cfg, conns = {}, real = {}, mine = {}, recoilBase = {}, spreadBase = {}, esp = {} }
+local S = { cfg = cfg, version = VERSION, conns = {}, real = {}, mine = {}, recoilBase = {}, spreadBase = {}, esp = {} }
 G.EzeRUSH = S
 local function alive() return G.EzeRUSH == S and G.EzeRUSHToken == TOKEN end
 
@@ -184,6 +185,16 @@ end
 
 local function wrapAngle(a) return (a + math.pi) % (2 * math.pi) - math.pi end
 
+local chain = { active = false, state = "ground", steps = 0, since = 0, sign = 1, taps = 0, walls = 0, wallAt = 0, flipAt = 0 }
+
+local function circleAim(dt, yaw, pitch, origin)
+	local eroot = chain.active and cfg.circleLook and chain.target
+	if not eroot or not eroot.Parent then return nil end
+	local wantPitch, wantYaw = CFrame.lookAt(origin, eroot.Position + Vector3.new(0, 1, 0)):ToEulerAnglesYXZ()
+	local alpha = math.clamp(1 - math.exp(-dt * 20), 0, 1)
+	return yaw + wrapAngle(wantYaw - yaw) * alpha, pitch + wrapAngle(wantPitch - pitch) * alpha
+end
+
 local function aimStep(dt, yaw, pitch, origin)
 	if not cfg.aim or not aimHeld() then S.target = nil return nil end
 	if cfg.aimScopedOnly and not GunModule.isAiming then return nil end
@@ -200,6 +211,10 @@ if origUpdate then
 		local y, p = origUpdate(dt, yaw, pitch, origin, char, ...)
 		if alive() and cfg.aim then
 			local ok, ny, np = pcall(aimStep, dt, y, p, origin)
+			if ok and ny then return ny, np end
+		end
+		if alive() and chain.active then
+			local ok, ny, np = pcall(circleAim, dt, y, p, origin)
 			if ok and ny then return ny, np end
 		end
 		return y, p
@@ -504,19 +519,32 @@ local function speedStep()
 	end
 end
 
-local function applySlides()
-	if move.slideFn == nil then
-		move.slideFn = false
-		if not getgc then return end
-		for _, f in ipairs(getgc(false)) do
-			if type(f) == "function" and (not islclosure or islclosure(f)) and debug.info(f, "n") == "startSlide" and fromMovement(f) then
-				local speed, friction = debug.getupvalue(f, 28), debug.getupvalue(f, 40)
-				if type(speed) == "number" and type(friction) == "number" and type(debug.getupvalue(f, 41)) == "number" then
-					move.slideFn, move.slideBase = f, { speed, friction }
-					break
-				end
-			end
+local function isSlideFn(f)
+	return type(f) == "function" and debug.info(f, "n") == "startSlide" and fromMovement(f)
+		and type(debug.getupvalue(f, 28)) == "number" and type(debug.getupvalue(f, 40)) == "number" and type(debug.getupvalue(f, 41)) == "number"
+end
+
+local function findSlideFn()
+	local handler = GunModule.triggerCrouchSlide and debug.getupvalue(GunModule.triggerCrouchSlide, 1)
+	if type(handler) == "function" then
+		local ok, f = pcall(debug.getupvalue, handler, 16)
+		if ok and isSlideFn(f) then return f end
+		for i = 1, 40 do
+			local good, up = pcall(debug.getupvalue, handler, i)
+			if good and isSlideFn(up) then return up end
 		end
+	end
+	if not getgc then return nil end
+	for _, f in ipairs(getgc(false)) do
+		if type(f) == "function" and (not islclosure or islclosure(f)) and isSlideFn(f) then return f end
+	end
+end
+
+local function applySlides()
+	if not move.slideFn and os.clock() - (move.slideTry or 0) > 1 then
+		move.slideTry = os.clock()
+		local f = findSlideFn()
+		if f then move.slideFn, move.slideBase = f, { debug.getupvalue(f, 28), debug.getupvalue(f, 40) } end
 	end
 	local f = move.slideFn
 	if not f then return end
@@ -524,6 +552,717 @@ local function applySlides()
 	local friction = cfg.slideBoost and move.slideBase[2] * 0.65 or move.slideBase[2]
 	if debug.getupvalue(f, 28) ~= speed then debug.setupvalue(f, 28, speed) end
 	if debug.getupvalue(f, 40) ~= friction then debug.setupvalue(f, 40, friction) end
+end
+
+local function flat(v) return Vector3.new(v.X, 0, v.Z) end
+
+local function spin(dir, deg)
+	return CFrame.Angles(0, math.rad(deg), 0):VectorToWorldSpace(dir)
+end
+
+local function circleDir(pos, enemyPos, enemyLook, dist, sign)
+	local out = flat(pos - enemyPos)
+	local r = out.Magnitude
+	if r < 0.1 then return flat(enemyLook) * -1 end
+	out = out.Unit
+	local look = flat(enemyLook)
+	look = look.Magnitude > 0.01 and look.Unit or out
+	local side = Vector3.new(-out.Z, 0, out.X) * sign
+	if look:Dot(out) < -0.5 and r > 4 and r < dist * 1.6 then return (out * -1 + side * 0.3).Unit end
+	return (side - out * math.clamp((r - dist) / dist * 1.5, -1.5, 3)).Unit
+end
+
+local PATTERNS = {
+	{ 85, -85, 85, -85, 0 },
+	{ 0, 170, 0, 170, 0, 0 },
+	{ 50, -50, 50, -50 },
+	{ 90, -90, 175, 0, 0 },
+	{ 95, 50, 0, -50 },
+	{ 70, -70, 0, 70, -70, 0 },
+}
+
+local function pickDodge(now)
+	local list = chain.pattern
+	chain.beat = (chain.beat or 0) + 1
+	if not list or chain.beat > #list then
+		local pick
+		repeat pick = PATTERNS[math.random(#PATTERNS)] until pick ~= list
+		list, chain.pattern, chain.beat = pick, pick, 1
+		chain.swing = math.random() < 0.5 and 1 or -1
+	end
+	chain.turn = list[chain.beat] * chain.swing + (math.random() - 0.5) * 16
+	chain.dodgeEnd = now + cfg.dodgeTime * (0.8 + math.random() * 0.4) * (chain.threat and 0.85 or 1)
+	chain.dodges = (chain.dodges or 0) + 1
+end
+
+local function dodgeDir(pos, enemyPos, enemyLook, dist)
+	local out = flat(pos - enemyPos)
+	if out.Magnitude < 0.1 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
+	if out.Magnitude > dist * 1.8 then return spin(out.Unit * -1, chain.turn) end
+	local look = flat(enemyLook)
+	if look.Magnitude > 0.01 and look.Unit:Dot(out.Unit) < -0.5 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
+	return spin(circleDir(pos, enemyPos, enemyLook, dist, chain.sign), chain.turn)
+end
+
+local LOOK_AHEAD = 16
+
+local function clearance(pos, dir, params, reach)
+	reach = reach or LOOK_AHEAD
+	local clear = reach
+	local near = workspace:Raycast(pos, dir * 3, params)
+	if near and near.Normal.Y < 0.5 then clear = near.Distance end
+	local wide = workspace:Spherecast(pos, 1.4, dir * reach, params)
+	if wide and wide.Normal.Y < 0.5 then clear = math.min(clear, wide.Distance) end
+	return clear
+end
+
+local function hasFloor(pos, dir, clear, params)
+	return workspace:Raycast(pos + dir * math.clamp(clear - 1, 1, 9) + Vector3.new(0, 2, 0), Vector3.new(0, -(chain.drop or 18), 0), params) ~= nil
+end
+
+local function openDir(pos, dir, params, reach, pull)
+	reach, pull = reach or LOOK_AHEAD, pull or 1
+	local clear = clearance(pos, dir, params, reach)
+	if clear >= reach and hasFloor(pos, dir, clear, params) then return dir, 0 end
+	local best, bestScore, bestDeg = dir, -math.huge, 0
+	for deg = -165, 180, 15 do
+		local try = spin(dir, deg)
+		local room = deg == 0 and clear or clearance(pos, try, params, reach)
+		local score = math.cos(math.rad(deg)) * pull + room / reach * 1.6
+		if room < math.min(6, reach) then score -= 2 end
+		if not hasFloor(pos, try, room, params) then score -= 8 end
+		if score > bestScore then best, bestScore, bestDeg = try, score, math.abs(deg) end
+	end
+	return best, bestDeg
+end
+
+local function maxClimb()
+	if not cfg.chainWalls or cfg.climbJumps < 1 then return 4.5 end
+	return 4.5 + 7.5 * (cfg.noWallLimit and cfg.climbJumps or 1)
+end
+
+local function climbSpot(pos, dir, reach, params)
+	local wall = workspace:Raycast(pos, dir * reach, params) or workspace:Raycast(pos - Vector3.new(0, 1.5, 0), dir * reach, params)
+	if not wall or wall.Normal.Y >= 0.5 then return nil end
+	local gap = flat(wall.Position - pos).Magnitude
+	local feet, high = pos.Y - 3, maxClimb()
+	for up = 2, high + 1, 1.5 do
+		local from = Vector3.new(pos.X, feet + up + 1, pos.Z)
+		if up > 3 and workspace:Raycast(pos, Vector3.new(0, up + 1, 0), params) then return nil end
+		if not workspace:Raycast(from, dir * (gap + 2.5), params) then
+			local top = workspace:Raycast(from + dir * (gap + 2), Vector3.new(0, -4, 0), params)
+			local y = top and top.Position.Y or feet + up
+			if y - feet > high or y - feet < 1 then return nil end
+			return { dir = dir, top = y, gap = gap, up = y - feet }
+		end
+	end
+	return nil
+end
+
+local CELL = 3
+local map = { cells = {}, slice = 0 }
+
+local function breathe()
+	if os.clock() - map.slice > 0.002 then
+		task.wait()
+		map.slice = os.clock()
+	end
+end
+
+local function cellAt(ix, iz)
+	local key = ix * 100000 + iz
+	local cell = map.cells[key]
+	if cell then return cell end
+	cell = {}
+	map.cells[key] = cell
+	local x, z, y = ix * CELL, iz * CELL, map.top
+	for _ = 1, 8 do
+		local hit = workspace:Raycast(Vector3.new(x, y, z), Vector3.new(0, map.floor - y, 0), map.params)
+		if not hit then break end
+		y = hit.Position.Y - 0.3
+		if hit.Normal.Y > 0.65 and not workspace:Raycast(hit.Position + Vector3.new(0, 0.3, 0), Vector3.new(0, 4.5, 0), map.params) then
+			table.insert(cell, { pos = hit.Position + Vector3.new(0, 3, 0), ix = ix, iz = iz })
+		end
+	end
+	return cell
+end
+
+local function openLine(from, to, wide)
+	local delta = to - from
+	local hit = wide and workspace:Spherecast(from, 1.2, delta, map.params) or workspace:Raycast(from, delta, map.params)
+	return not hit or (wide and hit.Normal.Y >= 0.5)
+end
+
+local function linksOf(node)
+	if node.links then return node.links end
+	local links = {}
+	node.links = links
+	local pos = node.pos
+	for dx = -1, 1 do
+		for dz = -1, 1 do
+			if dx ~= 0 or dz ~= 0 then
+				local straight = dx == 0 or dz == 0
+				local floorNear = false
+				for _, other in ipairs(cellAt(node.ix + dx, node.iz + dz)) do
+					local rise = other.pos.Y - pos.Y
+					local level = Vector3.new(other.pos.X, math.max(pos.Y, other.pos.Y) + 0.3, other.pos.Z)
+					local start = Vector3.new(pos.X, level.Y, pos.Z)
+					local len = (level - start).Magnitude
+					if math.abs(rise) <= 2.6 then
+						floorNear = true
+						if openLine(start, level, true) then table.insert(links, { node = other, kind = "walk", cost = len }) end
+					elseif straight and rise > 0 and rise <= map.climb then
+						if openLine(pos, start + Vector3.new(0, 1.5, 0)) and openLine(start, level, true) then
+							table.insert(links, { node = other, kind = "climb", cost = len + 5 + rise * 1.3 })
+						end
+					elseif rise < 0 and rise > -45 then
+						if openLine(start, level, true) and openLine(level, other.pos) then
+							table.insert(links, { node = other, kind = "drop", cost = len + 3 - rise * 0.3 })
+						end
+					end
+				end
+				if straight and not floorNear then
+					for hop = 2, 8 do
+						local landed = false
+						for _, other in ipairs(cellAt(node.ix + dx * hop, node.iz + dz * hop)) do
+							local rise = other.pos.Y - pos.Y
+							if rise <= 3 and rise > -20 then
+								local start = pos + Vector3.new(0, 3, 0)
+								if openLine(start, Vector3.new(other.pos.X, start.Y, other.pos.Z), true) then
+									table.insert(links, { node = other, kind = "leap", cost = hop * CELL + 8 })
+									landed = true
+								end
+							end
+						end
+						if landed then break end
+					end
+				end
+			end
+		end
+	end
+	return links
+end
+
+local function nodeNear(pos)
+	local best, bestD
+	local cx, cz = math.round(pos.X / CELL), math.round(pos.Z / CELL)
+	for dx = -1, 1 do
+		for dz = -1, 1 do
+			for _, node in ipairs(cellAt(cx + dx, cz + dz)) do
+				local below = pos.Y - node.pos.Y
+				if below > -2.5 then
+					local d = flat(node.pos - pos).Magnitude + math.abs(below) * 2
+					if not openLine(pos, Vector3.new(node.pos.X, pos.Y, node.pos.Z)) then d += 8 end
+					if not bestD or d < bestD then best, bestD = node, d end
+				end
+			end
+		end
+	end
+	return best
+end
+
+local function push(heap, item)
+	local i = #heap + 1
+	heap[i] = item
+	while i > 1 do
+		local up = i // 2
+		if heap[up].f <= item.f then break end
+		heap[i], i = heap[up], up
+	end
+	heap[i] = item
+end
+
+local function pop(heap)
+	local top, last = heap[1], table.remove(heap)
+	local n = #heap
+	if n == 0 then return top end
+	local i = 1
+	while true do
+		local kid = i * 2
+		if kid > n then break end
+		if kid < n and heap[kid + 1].f < heap[kid].f then kid += 1 end
+		if heap[kid].f >= last.f then break end
+		heap[i], i = heap[kid], kid
+	end
+	heap[i] = last
+	return top
+end
+
+local function findRoute(from, to, params)
+	local climb = maxClimb()
+	if map.climb ~= climb or not map.home or (map.home - from).Magnitude > 250 or os.clock() - map.born > 90 then
+		map.cells, map.climb, map.home, map.born = {}, climb, from, os.clock()
+		map.top, map.floor = from.Y + 60, from.Y - 90
+	end
+	map.params, map.slice = params, os.clock()
+	local start, goal = nodeNear(from), nodeNear(to)
+	if not start or not goal then return nil end
+	local eye = to + Vector3.new(0, 1.5, 0)
+	local cost, came, done, hidden, heap = { [start] = 0 }, {}, {}, {}, {}
+	local closest, closestD = start, math.huge
+	push(heap, { f = 0, node = start })
+	for _ = 1, 5000 do
+		if #heap == 0 then break end
+		local node = pop(heap).node
+		if not done[node] then
+			done[node] = true
+			local left = (node.pos - goal.pos).Magnitude
+			if left < closestD then closest, closestD = node, left end
+			if node == goal then break end
+			for _, link in ipairs(linksOf(node)) do
+				local nextNode = link.node
+				if not done[nextNode] then
+					if hidden[nextNode] == nil then hidden[nextNode] = workspace:Raycast(eye, nextNode.pos - eye, params) ~= nil end
+					local total = cost[node] + link.cost * (hidden[nextNode] and 1 or 1.35)
+					if total < (cost[nextNode] or math.huge) then
+						cost[nextNode], came[nextNode] = total, { node = node, kind = link.kind }
+						push(heap, { f = total + (nextNode.pos - goal.pos).Magnitude * 1.3, node = nextNode })
+					end
+				end
+			end
+			breathe()
+		end
+	end
+	local list, node = {}, done[goal] and goal or closest
+	while node do
+		local step = came[node]
+		table.insert(list, 1, { pos = node.pos, kind = step and step.kind or "walk" })
+		node = step and step.node
+	end
+	return #list > 1 and list or nil, done[goal] == true
+end
+
+local function floorBetween(pos, dir, dist, params)
+	for k = 3, dist, 3 do
+		if not workspace:Raycast(pos + dir * k, Vector3.new(0, -6.5, 0), params) then return false end
+	end
+	return true
+end
+
+local JUMP_SPEED = 27
+
+local function airTime(speed, rise)
+	local left = speed * speed - 2 * workspace.Gravity * rise
+	return left > 0 and (speed + math.sqrt(left)) / workspace.Gravity or 0
+end
+
+local LEAP_AHEAD = { 0, 20, -20, 40, -40 }
+local LEAP_AROUND = { 0, 20, -20, 40, -40, 65, -65, 90, -90, 120, -120, 150, -150, 180 }
+
+local function findLanding(pos, dir, params, angles)
+	local feet = pos.Y - 3
+	for _, deg in ipairs(angles) do
+		local try = spin(dir, deg)
+		local gap = false
+		for dist = 2, 27, 1.5 do
+			local over = pos + try * dist
+			local hit = workspace:Raycast(over + Vector3.new(0, 3.5, 0), Vector3.new(0, -13, 0), params)
+			local rise = hit and hit.Position.Y - feet
+			if not hit or rise < -6 or hit.Normal.Y < 0.65 then
+				gap = true
+			elseif gap then
+				if dist > airTime(JUMP_SPEED, rise) * 42 then break end
+				local deeper = workspace:Raycast(over + try * 1.5 + Vector3.new(0, 3.5, 0), Vector3.new(0, -13, 0), params)
+				local reach = deeper and math.abs(deeper.Position.Y - hit.Position.Y) < 1 and dist + 1.5 or dist
+				local high = Vector3.new(0, math.max(rise, 0) + 1.5, 0)
+				if not workspace:Raycast(hit.Position + Vector3.new(0, 0.3, 0), Vector3.new(0, 4.5, 0), params)
+					and not workspace:Spherecast(pos + high, 1.2, try * reach, params)
+					and not workspace:Raycast(pos, Vector3.new(0, 5, 0), params)
+					and not workspace:Spherecast(pos + Vector3.new(0, 5, 0), 1.2, try * reach, params) then
+					return { dir = try, top = hit.Position.Y, gap = 0, up = rise, leap = reach }
+				end
+				break
+			end
+		end
+	end
+end
+
+local function routeStep(pos, params)
+	local list = chain.route
+	if not list then return nil end
+	local near, nearD = 1, math.huge
+	for i, w in ipairs(list) do
+		local d = flat(w.pos - pos).Magnitude + math.abs(w.pos.Y - pos.Y) * 2
+		if d < nearD then near, nearD = i, d end
+	end
+	if nearD > 25 then return nil end
+	if near == #list then return list[near] end
+	local pick = near + 1
+	if list[pick].kind ~= "walk" then
+		if flat(list[near].pos - pos).Magnitude > 2.5 and list[pick].kind ~= "drop" then return list[near] end
+		return list[pick]
+	end
+	for i = near + 2, math.min(near + 7, #list) do
+		if list[i].kind ~= "walk" then break end
+		local off = flat(list[i].pos - pos)
+		local dist = off.Magnitude
+		if dist > 1 and clearance(pos, off.Unit, params, dist) >= dist - 0.5 and floorBetween(pos, off.Unit, dist, params) then pick = i end
+	end
+	if pick == near + 1 then
+		local off, home = flat(list[pick].pos - pos), flat(list[near].pos - pos).Magnitude
+		if off.Magnitude > 1 and home > 1.2 and clearance(pos, off.Unit, params, off.Magnitude) < off.Magnitude - 0.5 then return list[near] end
+	end
+	return list[pick]
+end
+
+local function steer(pos, enemyPos, enemyLook, now, params)
+	local off = enemyPos - pos
+	local r, rise = flat(off).Magnitude, off.Y
+	chain.goalDist = nil
+	chain.drop = (rise < -3 or now < (chain.force or 0)) and 60 or 18
+	if r < (chain.bestR or math.huge) - 2 or r < cfg.circleDist * 1.8 then chain.bestR, chain.bestAt = r, now end
+	if now - (chain.bestAt or now) > 1.2 then chain.force, chain.bestR, chain.bestAt = now + 2, r, now end
+	local seen = (r < 4 and math.abs(rise) < 4) or not workspace:Raycast(pos, off, params)
+	local facing = flat(enemyLook)
+	chain.threat = seen and r > 0.5 and facing.Magnitude > 0.01 and facing.Unit:Dot(flat(off).Unit) < -0.8
+	if seen and math.abs(rise) < 5 and now > (chain.force or 0) then
+		chain.mode = "dodge"
+		if rise > -3 and r <= cfg.circleDist * 1.8 then chain.drop = 9 end
+		local want = cfg.circleFlip and dodgeDir(pos, enemyPos, enemyLook, cfg.circleDist) or circleDir(pos, enemyPos, enemyLook, cfg.circleDist, chain.sign)
+		if r > cfg.circleDist * 1.8 then return openDir(pos, want, params, math.min(LOOK_AHEAD, r), 1.8) end
+		return openDir(pos, want, params)
+	end
+	chain.mode = "route"
+	if rise < -6 and seen then
+		local down = r > 0.5 and flat(off).Unit or flat(enemyLook).Unit
+		local edge = clearance(pos, down, params, 12)
+		if edge >= 12 and hasFloor(pos, down, 12, params) then
+			chain.goalDist = math.max(r - 6, 6)
+			return down, 0
+		end
+	end
+	local direct = r > 0.5 and flat(off).Unit or flat(enemyLook)
+	direct = direct.Magnitude > 0.01 and direct.Unit or Vector3.new(0, 0, -1)
+	local step = routeStep(pos, params)
+	if step then
+		local to = flat(step.pos - pos)
+		local dist, up = to.Magnitude, step.pos.Y - pos.Y
+		local dir = dist > 0.3 and to.Unit or direct
+		chain.goalDist = dist
+		if step.kind == "climb" and up > 2 and now > (chain.climbBan or 0) then
+			return dir, 0, { dir = dir, top = step.pos.Y - 3, gap = math.max(dist - 1.5, 0), up = up }
+		end
+		if step.kind == "leap" and dist > 4 then return dir, 0, { dir = dir, top = step.pos.Y - 3, gap = 0, up = up, leap = dist } end
+		if step.kind ~= "walk" or dist < 3 then return dir, 0 end
+		if dist > 9 and cfg.circleFlip then
+			local weave = spin(dir, 35 * (chain.dodges % 2 == 0 and 1 or -1))
+			if clearance(pos, weave, params, 10) >= 10 and hasFloor(pos, weave, 10, params) then return weave, 0 end
+		end
+		return openDir(pos, dir, params, math.clamp(dist, 3, LOOK_AHEAD), 3)
+	end
+	if now > (chain.climbBan or 0) then
+		local c = climbSpot(pos, direct, math.clamp(r, 3, 14), params)
+		if c and (rise > 3 or c.up <= 8) and c.top <= enemyPos.Y + 6 then return direct, 0, c end
+	end
+	return openDir(pos, direct, params, math.clamp(r, 3, LOOK_AHEAD), 1.8)
+end
+
+local function voidUnder(pos, params)
+	return workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -60, 0), params) == nil
+end
+
+local function circleTarget(root)
+	if not cfg.circle then return nil end
+	local best, bestD
+	for _, model in ipairs(targets(cfg.aimBots)) do
+		local eroot = model:FindFirstChild("HumanoidRootPart")
+		local off = eroot and eroot.Position - root.Position
+		if off and math.abs(off.Y) < 40 then
+			local d = off.Magnitude - (eroot == chain.target and 8 or 0)
+			if d <= cfg.circleRange and (not bestD or d < bestD) then best, bestD = eroot, d end
+		end
+	end
+	return best
+end
+
+local function askRoute(from, to, now)
+	if chain.asking or now - (chain.askedAt or 0) < 0.35 then return end
+	chain.asking, chain.askedAt = true, now
+	local params = HitDetection.worldOnly()
+	local char = LP.Character
+	params.CollisionGroup = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.CollisionGroup or "Default"
+	task.spawn(function()
+		local target = chain.target
+		local ok, list = pcall(findRoute, from, to, params)
+		chain.asking = false
+		if not ok then S.lastError = tostring(list) end
+		if ok and list and target == chain.target then chain.route, chain.routeAt = list, os.clock() end
+	end)
+end
+
+local function keysDir()
+	local x = (UIS:IsKeyDown(Enum.KeyCode.D) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.A) and 1 or 0)
+	local z = (UIS:IsKeyDown(Enum.KeyCode.W) and 1 or 0) - (UIS:IsKeyDown(Enum.KeyCode.S) and 1 or 0)
+	if x == 0 and z == 0 then return nil end
+	local ahead = flat(camera.CFrame.LookVector)
+	if ahead.Magnitude < 0.01 then return nil end
+	ahead = ahead.Unit
+	local dir = ahead * z + Vector3.new(-ahead.Z, 0, ahead.X) * x
+	return dir.Magnitude > 0.01 and dir.Unit or nil
+end
+
+local function onFloor(pos, params)
+	return workspace:Raycast(pos, Vector3.new(0, -4.5, 0), params) ~= nil
+end
+
+local function chainDir(root)
+	local now = os.clock()
+	chain.tight, chain.wantClimb, chain.mode = false, nil, nil
+	local ahead = flat(camera.CFrame.LookVector)
+	ahead = ahead.Magnitude > 0.01 and ahead.Unit or flat(root.CFrame.LookVector).Unit
+	local keys = keysDir()
+	local switched = false
+	if cfg.circle and cfg.circleFlip and now >= (chain.dodgeEnd or 0) then
+		pickDodge(now)
+		switched = true
+	end
+	local changed = keys and (not chain.lastKeys or chain.lastKeys:Dot(keys) < 0.9)
+	chain.lastKeys = keys
+	if changed and cfg.keysWin and cfg.circle and cfg.circleFlip then switched = true end
+	if not cfg.circle or (cfg.keysWin and keys) then
+		chain.target = nil
+		if chain.climb and not (keys and chain.climb.leap and chain.climb.dir:Dot(keys) > 0.3) then chain.climb = nil end
+		if not keys or not cfg.circle or not cfg.circleFlip then return keys or ahead, false end
+		local params = HitDetection.worldOnly()
+		params.CollisionGroup = root.CollisionGroup
+		if not chain.climb and onFloor(root.Position, params) and not floorBetween(root.Position, keys, 6, params) then
+			chain.wantClimb = findLanding(root.Position, keys, params, LEAP_AHEAD)
+			return chain.wantClimb and chain.wantClimb.dir or keys, switched
+		end
+		local turn = math.clamp(chain.turn, -55, 55)
+		for _, deg in ipairs({ turn, -turn }) do
+			local weave = spin(keys, deg)
+			if clearance(root.Position, weave, params, 7) >= 7 then return weave, switched end
+		end
+		return keys, switched
+	end
+	local eroot = circleTarget(root)
+	if eroot ~= chain.target then
+		chain.target = eroot
+		chain.route, chain.bestR, chain.bestAt, chain.force = nil, nil, now, 0
+		if eroot then
+			local out = flat(root.Position - eroot.Position)
+			chain.sign = Vector3.new(-out.Z, 0, out.X):Dot(eroot.CFrame.LookVector) <= 0 and 1 or -1
+		end
+	end
+	local params = HitDetection.worldOnly()
+	params.CollisionGroup = root.CollisionGroup
+	local open, turned, climb
+	if eroot then
+		if chain.route and now - chain.routeAt > 2 then chain.route = nil end
+		open, turned, climb = steer(root.Position, eroot.Position, eroot.CFrame.LookVector, now, params)
+		if chain.mode == "route" then askRoute(root.Position, eroot.Position, now) end
+		chain.wantClimb = climb
+	else
+		chain.drop = 9
+		open, turned = openDir(root.Position, cfg.circleFlip and spin(ahead, chain.turn) or ahead, params)
+	end
+	if chain.mode ~= "route" and not chain.climb and onFloor(root.Position, params) and not floorBetween(root.Position, open, 6, params) then
+		local spot = findLanding(root.Position, open, params, LEAP_AROUND)
+		if spot then
+			chain.wantClimb = spot
+			return spot.dir, switched
+		end
+		chain.drop = 60
+		if not hasFloor(root.Position, open, 9, params) then open, turned = openDir(root.Position, open, params) end
+	end
+	local heading = flat(root.AssemblyLinearVelocity)
+	chain.tight = chain.mode == "route" or (heading.Magnitude > 5 and (clearance(root.Position, heading.Unit, params) < 11 or not hasFloor(root.Position, heading.Unit, LOOK_AHEAD, params)))
+	if voidUnder(root.Position, params) then
+		if chain.safe and not chain.climb then
+			local back = flat(chain.safe - root.Position)
+			if back.Magnitude > 0.5 then
+				chain.mode, chain.tight, chain.goalDist, chain.wantClimb = "route", true, 40, nil
+				return back.Unit, false
+			end
+		end
+	else
+		chain.safe = root.Position
+	end
+	if chain.mode ~= "route" and turned > 60 and now - chain.flipAt > 0.6 then
+		chain.sign, chain.flipAt = -chain.sign, now
+	end
+	return open, switched
+end
+
+local function crouchTap(down)
+	if chain.crouched == down or not GunModule.triggerCrouchSlide then return end
+	chain.crouched = down
+	GunModule.triggerCrouchSlide(down and Enum.UserInputState.Begin or Enum.UserInputState.End)
+end
+
+local function setChainState(state)
+	chain.state, chain.since, chain.taps = state, os.clock(), 0
+end
+
+S.chain, S.move = chain, move
+
+local function stopChain()
+	if not chain.active then return end
+	chain.active, chain.target, chain.move, chain.climb, chain.route = false, nil, nil, nil, nil
+	pcall(crouchTap, false)
+	setChainState("ground")
+end
+
+local function chainKeyDown()
+	local key = Enum.KeyCode[cfg.chainKey]
+	return key and UIS:IsKeyDown(key) and not UIS:GetFocusedTextBox()
+end
+
+local function wallJump()
+	local tryWall = GunModule.airJump and debug.getupvalue(GunModule.airJump, 3)
+	return type(tryWall) == "function" and fromMovement(tryWall) and tryWall() or false
+end
+
+local function climbStep(c, root, now, sliding, grounded)
+	local over = root.Position.Y - 3 > c.top + 0.3
+	local vel = root.AssemblyLinearVelocity
+	local lost = not over and not c.leap and vel.Y < -12
+	if now - c.at > 3 or lost or (grounded and now - c.at > 0.25) then
+		if not over and not (grounded and root.Position.Y - 3 > c.top - 1) then chain.climbBan = now + 1 end
+		chain.climb = nil
+		return false
+	end
+	if sliding then GunModule.cancelSlide() end
+	local limit = cfg.chainWalls and (cfg.noWallLimit and cfg.climbJumps or math.min(cfg.climbJumps, 1)) or 0
+	if not c.leap and not over and vel.Y < 6 and c.jumps < limit and now - c.wallAt > 0.15 then
+		c.wallAt = now
+		if wallJump() then
+			c.jumps += 1
+			vel = root.AssemblyLinearVelocity
+		end
+	end
+	local pace = over and 30 or 16
+	if c.leap then
+		local left = flat(c.goal - root.Position)
+		if left.Magnitude > 1 then c.dir = left.Unit end
+		local up = now - c.at < 0.1 and math.max(vel.Y, JUMP_SPEED) or vel.Y
+		pace = math.min(left.Magnitude / math.max(airTime(up, c.top + 3 - root.Position.Y), 0.08), 62)
+	end
+	local push = c.dir * pace
+	root.AssemblyLinearVelocity = Vector3.new(push.X, vel.Y, push.Z)
+	chain.move = c.dir
+	return true
+end
+
+local function chainStep(dt)
+	local char = LP.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not cfg.chain or not chainKeyDown() or not hum or not root or hum.Health <= 0 or LP:GetAttribute(WatchState.MATCH_FROZEN) then return stopChain() end
+	if not move.slideFn then applySlides() end
+	local slide = move.slideFn
+	if not slide or typeof(debug.getupvalue(slide, 27)) ~= "Vector3" or type(debug.getupvalue(slide, 2)) ~= "boolean" or type(debug.getupvalue(slide, 4)) ~= "number" then return stopChain() end
+	if not chain.active then
+		chain.active, chain.walls = true, 0
+		setChainState("ground")
+	end
+	local dir, switched = chainDir(root)
+	chain.move = dir
+	chain.steps += 1
+	local now = os.clock()
+	local sliding = debug.getupvalue(slide, 1) == true
+	local grounded = hum.FloorMaterial ~= Enum.Material.Air
+	local locked = chain.tight or (cfg.circle and cfg.keysWin and chain.lastKeys ~= nil)
+	local alpha = locked and 1 or 1 - math.exp(-dt * 12)
+
+	if chain.climb and climbStep(chain.climb, root, now, sliding, grounded) then return end
+	local c = chain.wantClimb
+	if c and grounded and c.gap < (sliding and 9 or 5) then
+		c.at, c.jumps, c.wallAt = now, 0, now
+		if c.leap then c.goal = root.Position + c.dir * c.leap end
+		chain.climb = c
+		crouchTap(false)
+		setChainState("air")
+		if sliding then GunModule.slideJump() end
+		GunModule.jump(hum)
+		return
+	end
+
+	if chain.mode == "route" and not grounded then
+		if sliding then GunModule.cancelSlide() end
+		if chain.state ~= "air" then setChainState("air") end
+		crouchTap(false)
+		local push = dir * math.clamp((chain.goalDist or 8) * 4, 6, 45)
+		root.AssemblyLinearVelocity = Vector3.new(push.X, root.AssemblyLinearVelocity.Y, push.Z)
+		return
+	end
+
+	if sliding then
+		if chain.state ~= "slide" then
+			setChainState("slide")
+			chain.walls = 0
+		end
+		crouchTap(false)
+		if switched and grounded and (chain.mode == "route" or (chain.dodges % cfg.dodgeJump ~= 0)) then
+			GunModule.cancelSlide()
+			debug.setupvalue(slide, 2, true)
+			debug.setupvalue(slide, 4, 0)
+			crouchTap(true)
+			if debug.getupvalue(slide, 1) ~= true then slide() end
+			if debug.getupvalue(slide, 1) == true then
+				debug.setupvalue(slide, 27, dir * flat(debug.getupvalue(slide, 27)).Magnitude)
+			end
+			setChainState("slide")
+			return
+		end
+		local vel = flat(debug.getupvalue(slide, 27))
+		if vel.Magnitude > 1 then
+			local turned = vel.Unit:Lerp(dir, alpha)
+			if turned.Magnitude > 0.05 then debug.setupvalue(slide, 27, turned.Unit * vel.Magnitude) end
+		end
+		local dodging = cfg.circle and cfg.circleFlip
+		if (dodging and (switched or now - chain.since > cfg.dodgeTime * 2)) or (not dodging and now - chain.since >= cfg.chainSlide) then
+			if grounded then
+				setChainState("air")
+				GunModule.slideJump()
+				GunModule.jump(hum)
+			elseif now - chain.since > cfg.chainSlide + 0.25 then
+				GunModule.cancelSlide()
+				setChainState("air")
+			end
+		end
+		return
+	end
+
+	if grounded and (chain.state ~= "air" or now - chain.since > 0.12) then
+		chain.state = "ground"
+		debug.setupvalue(slide, 2, true)
+		debug.setupvalue(slide, 4, 0)
+		slide()
+		if debug.getupvalue(slide, 1) == true then
+			local speed = flat(debug.getupvalue(slide, 27)).Magnitude
+			debug.setupvalue(slide, 27, dir * speed)
+		end
+		return
+	end
+
+	if grounded then return end
+	if chain.state ~= "air" then setChainState("air") end
+	local vel = root.AssemblyLinearVelocity
+	local speed = flat(vel).Magnitude
+	if speed > 1 then
+		if switched then speed = math.max(speed, 40) end
+		local turned = flat(vel).Unit:Lerp(dir, (switched or locked) and 1 or alpha * 0.6)
+		if turned.Magnitude > 0.05 then
+			turned = turned.Unit * speed
+			root.AssemblyLinearVelocity = Vector3.new(turned.X, vel.Y, turned.Z)
+		end
+	end
+	if cfg.chainWalls and (not cfg.circle or ((chain.tight or chain.threat) and chain.mode ~= "route")) and chain.walls < 2 and now - chain.wallAt > 0.35 and now - chain.since > 0.08 then
+		if wallJump() then
+			chain.walls, chain.wallAt = chain.walls + 1, now
+			crouchTap(false)
+			setChainState("air")
+			return
+		end
+	end
+	local wait = now - chain.wallAt < 0.3 and 0.28 or 0.1
+	local tap = math.floor((now - chain.since - wait) / 0.03)
+	if tap >= 0 and chain.taps < cfg.chainTaps * 2 - 1 and tap >= chain.taps then
+		crouchTap(chain.taps % 2 == 0)
+		chain.taps += 1
+	end
 end
 
 local weaponList = {}
@@ -766,6 +1505,25 @@ ms:Toggle({ name = "Faster Slides", default = cfg.slideBoost, Callback = functio
 ms:Slider({ name = "Slide Speed", min = 60, max = 85, default = cfg.slideSpeed, decimals = 0, Callback = function(v) cfg.slideSpeed = v pcall(applySlides) end })
 ms:Label({ name = "Auto Bunny Hop: hold space and every landing turns into the game's speed-keeping hop. Speed Boost multiplies your run speed; the fastest weapon already runs about 1.5x the slowest, so 1.2 or less blends in best. Slide speed is 60 normally, and Faster Slides also makes them last longer." })
 
+local mc = moveTab:Section({ name = "Slide Chain", side = "left" })
+mc:Toggle({ name = "Slide Chain (hold key)", default = cfg.chain, Callback = setCfg("chain") })
+mc:Dropdown({ name = "Chain Key", items = { "X", "Z", "T", "G", "LeftAlt" }, default = cfg.chainKey, Callback = setCfg("chainKey") })
+mc:Slider({ name = "Slide Time (seconds)", min = 0.08, max = 0.5, default = cfg.chainSlide, decimals = 2, Callback = setCfg("chainSlide") })
+mc:Slider({ name = "Crouch Taps In Air", min = 1, max = 4, default = cfg.chainTaps, decimals = 0, Callback = setCfg("chainTaps") })
+mc:Toggle({ name = "Wall Jump Off Nearby Walls", default = cfg.chainWalls, Callback = setCfg("chainWalls") })
+mc:Label({ name = "Hold the key to slide, jump, crouch-cancel and slide again without stopping. You steer it with WASD unless Circle Enemy is on. Shorter slide time means faster chains." })
+local cc = moveTab:Section({ name = "Circle Enemy", side = "right" })
+cc:Toggle({ name = "Circle Enemy While Chaining", default = cfg.circle, Callback = setCfg("circle") })
+cc:Slider({ name = "Circle Distance (studs)", min = 5, max = 20, default = cfg.circleDist, decimals = 0, Callback = setCfg("circleDist") })
+cc:Slider({ name = "Start Range (studs)", min = 15, max = 250, default = cfg.circleRange, decimals = 0, Callback = setCfg("circleRange") })
+cc:Toggle({ name = "Dodge With Crouch Cancels", default = cfg.circleFlip, Callback = setCfg("circleFlip") })
+cc:Slider({ name = "Dodge Speed (seconds per switch)", min = 0.08, max = 0.4, default = cfg.dodgeTime, decimals = 2, Callback = setCfg("dodgeTime") })
+cc:Slider({ name = "Jump Every (switches)", min = 2, max = 10, default = cfg.dodgeJump, decimals = 0, Callback = setCfg("dodgeJump") })
+cc:Slider({ name = "Max Wall Climb Jumps", min = 0, max = 4, default = cfg.climbJumps, decimals = 0, Callback = setCfg("climbJumps") })
+cc:Toggle({ name = "My WASD Keys Take Over", default = cfg.keysWin, Callback = setCfg("keysWin") })
+cc:Toggle({ name = "Keep Enemy In View", default = cfg.circleLook, Callback = setCfg("circleLook") })
+cc:Label({ name = "Needs Slide Chain on. Hold the chain key and aim: it shuffles left and right, fakes back and forth, zigzags and hooks its way to the nearest enemy, then cuts in behind them. It learns the map around you and climbs, drops or leaps to reach them. On rooftops it jumps from one column to the next, or drops down if nothing is close. With My WASD Keys Take Over on, any direction key you hold decides where you go and it weaves around that. More than one wall climb jump needs No Wall Jump Limit, and long climbs can look like flying." })
+
 local infoTab = win:Tab({ name = "Info", icon = "lucide:info" })
 local inf = infoTab:Section({ name = "Eze Hub " .. VERSION, side = "left" })
 local statusLabel = inf:Label({ name = okMods and "Game modules loaded." or "Game modules did not load, combat features are off." })
@@ -779,6 +1537,9 @@ S.Unload = function()
 	cfg.noJumpCd, cfg.noWallLimit, cfg.noSlideCd, cfg.airJumps = false, false, false, 0
 	cfg.autoBackstab, cfg.backSpoof = false, false
 	cfg.autoBhop, cfg.speedBoost, cfg.slideBoost = false, false, false
+	cfg.chain = false
+	pcall(stopChain)
+	pcall(function() RunService:UnbindFromRenderStep("EzeRushMove") end)
 	pcall(bhopStep)
 	pcall(speedStep)
 	pcall(applySlides)
@@ -802,7 +1563,14 @@ if okMods then
 	pcall(applyRecoil)
 	pcall(applySpread)
 	pcall(applySkins)
-	connect(RunService.Heartbeat, function()
+	connect(RunService.Heartbeat, function(dt)
+		if cfg.chain or chain.active then
+			local ok, err = pcall(chainStep, dt)
+			if not ok then
+				S.lastError = tostring(err)
+				stopChain()
+			end
+		end
 		if cfg.trigger or trig.held then triggerStep() end
 		if cfg.noWallLimit or cfg.noSlideCd then pcall(movementStep) end
 		if cfg.autoBhop or move.bhop then bhopStep() end
@@ -812,6 +1580,9 @@ if okMods then
 			if bs.tick % 3 == 0 then backstabStep() end
 		end
 	end)
+	RunService:BindToRenderStep("EzeRushMove", Enum.RenderPriority.Input.Value + 1, guard(function()
+		if alive() and chain.active and chain.move then LP:Move(chain.move, false) end
+	end))
 	connect(RunService.RenderStepped, function()
 		if not fovCircle then return end
 		fovCircle.Visible = cfg.aim and cfg.showFov
@@ -820,12 +1591,19 @@ if okMods then
 			fovCircle.Radius = fovSize()
 		end
 	end)
-	connect(LP.CharacterAdded, function() releaseTrigger() S.target = nil end)
+	connect(LP.CharacterAdded, function() stopChain() releaseTrigger() S.target = nil end)
 end
 
 task.spawn(function()
 	local tick = 0
 	while alive() do
+		if okMods and cfg.chain and cfg.circle and not chain.active and tick % 5 == 0 then
+			pcall(function()
+				local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+				local eroot = root and circleTarget(root)
+				if eroot then askRoute(root.Position, eroot.Position, os.clock()) end
+			end)
+		end
 		if okMods then
 			local ok, err = pcall(updateEsp)
 			if not ok then S.lastError = tostring(err) end
@@ -839,9 +1617,13 @@ task.spawn(function()
 				pcall(applySpread)
 				pcall(applyJumpCd)
 				pcall(applyAirJumps)
-				if cfg.slideBoost or move.slideFn then pcall(applySlides) end
+				if cfg.slideBoost or cfg.chain or move.slideFn then pcall(applySlides) end
 			end
-			if S.lastError then pcall(function() statusLabel:set("Last error: " .. S.lastError) end) end
+			if S.lastError then
+				pcall(function() statusLabel:set("Last error: " .. S.lastError) end)
+			elseif cfg.chain and not move.slideFn then
+				pcall(function() statusLabel:set("Slide Chain is waiting for the game's slide function.") end)
+			end
 		end
 		task.wait(0.2)
 	end
@@ -850,5 +1632,5 @@ end)
 local qot = queue_on_teleport or queueonteleport
 if qot and not G.EzeRUSHQueued then
 	G.EzeRUSHQueued = true
-	pcall(qot, 'if not getgenv().EzeRUSH then loadstring(game:HttpGet("' .. REPO .. 'loader.lua"))() end')
+	pcall(qot, 'if not game:IsLoaded() then game.Loaded:Wait() end task.wait(4) if not getgenv().EzeRUSH then loadstring(game:HttpGet("' .. REPO .. 'loader.lua"))() end')
 end
