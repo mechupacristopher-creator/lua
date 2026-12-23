@@ -1,4 +1,4 @@
-local VERSION = "1.11.2"
+local VERSION = "1.12.0"
 local CFG_FILE = "ssp_aim_cfg.json"
 
 local G = getgenv()
@@ -43,7 +43,7 @@ local cfg = {
 	volley = false, dribble = false, tackle = false, tackleRange = 16,
 	save = false, gkPosition = false,
 	curvePct = 100, fakeOut = false, lockOn = false, lockMode = "Hold Key", lockKey = "V", lockRange = 30,
-	tackleMode = "After Dribble", chase = false, chaseRange = 35, autoJump = false, gkPass = false, autoPos = "Off",
+	tackleMode = "After Dribble", chase = false, chaseRange = 35, autoJump = false, gkPass = false, autoPos = "Off", tackleLock = false,
 }
 pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
@@ -514,6 +514,7 @@ local function fireContest(dir, now)
 	S.steerUntil = now + PRESS_DELAY + (S.isKeeper and 0.17 or 0.11)
 	S.pressAt, S.pressUntil = now + PRESS_DELAY, now + PRESS_DELAY + (S.isKeeper and 0.12 or 0.06)
 	S.lastTackle = now
+	if cfg.tackleLock and not S.isKeeper then S.ballLockUntil = now + 2 end
 end
 
 local function interceptDir(me, target, vel)
@@ -574,6 +575,71 @@ local function readShooter(w, me, side, holder, bp, goal, lineX)
 end
 
 local RUSH_RANGE = 7
+local FLAT = Vector3.new(1, 0, 1)
+local GRAVITY = require(RS.shared.kit.static).world().gravity
+local bodyShape = Keeper.shape()
+
+local function ballAt(shot, t)
+	t -= shot.delay
+	if t < 0 then return shot.delay > 0 and shot.p or shot.p + shot.v * t end
+	return Keeper.lead(shot.p, shot.v, shot.s, t)
+end
+
+local function divePlan(shot, side, pos, dir, forward, speed, reach, leadTime)
+	local act = Keeper.dive_action(forward, dir)
+	local start = shot.t - leadTime
+	local pace, hop = 1, 0
+	if shot.delay == 0 or start >= shot.delay then
+		local from = ballAt(shot, start)
+		local vel = start < 0 and shot.v or (ballAt(shot, start + 1 / 30) - from) * 30
+		pace = Keeper.dive_pace(pos, side, dir, speed, from, vel, shot.s, act)
+		hop = Keeper.hop(pos, side, from, vel, shot.s, reach, GRAVITY)
+	end
+	local prev
+	for age = 0, math.min(leadTime + 0.05, 1), 1 / 40 do
+		local up = math.max(hop * age - 0.5 * GRAVITY * age * age, 0)
+		local at = pos + dir * (Keeper.covered(age, speed + Keeper.DIVE_KICK) * pace) + Vector3.new(0, up, 0)
+		local rel = ballAt(shot, start + age) - at
+		if prev and rel.Magnitude < 14 then
+			Keeper.body(bodyShape, Keeper.PLAYER_SCALE * reach, false, dir, age, act, 20, 0, 0)
+			if Keeper.meets(bodyShape, prev, rel, 1 / 40) then return true end
+		end
+		prev = rel
+	end
+	return false
+end
+
+local function standCatches(shot, pos, reach)
+	Keeper.body(bodyShape, Keeper.PLAYER_SCALE * reach, false, nil, 0, nil, 0, 0, 0)
+	local prev
+	for t = math.max(shot.t - 0.12, shot.delay), shot.t + 0.05, 1 / 60 do
+		local rel = Keeper.lead(shot.p, shot.v, shot.s, t - shot.delay) - pos
+		if prev and Keeper.meets(bodyShape, prev, rel, 1 / 60) then return true end
+		prev = rel
+	end
+	return false
+end
+
+local function bestLead(shot, side, pos, dir, forward, speed, reach, leadNow)
+	local best, bestLen, from, last
+	local function close()
+		if from and from <= leadNow + 0.01 then
+			local len = math.min(last, leadNow) - from
+			if not bestLen or len > bestLen then best, bestLen = (from + last) / 2, len end
+		end
+		from = nil
+	end
+	for l = 0.08, 0.68, 0.04 do
+		if divePlan(shot, side, pos, dir, forward, speed, reach, l) then
+			from, last = from or l, l
+		else
+			close()
+		end
+	end
+	close()
+	return best
+end
+S.bestLead, S.divePlan, S.standCatches = bestLead, divePlan, standCatches
 
 local function keeperStep(now)
 	if not (cfg.save or cfg.gkPosition or cfg.tackle or cfg.lockOn or cfg.chase or cfg.autoJump or cfg.gkPass) then S.gkMove, S.isKeeper = nil, false return end
@@ -602,9 +668,25 @@ local function keeperStep(now)
 		if not bp then S.gkMove, S.gkStatus = nil, "Can't find the ball" return end
 		bv, bs = bv or Vector3.zero, bs or Vector3.zero
 		local holder = w:target(ball, Comp.HELD_BY, 0)
-		local towardGoal = (goal.X - bp.X) * bv.X > 0 and bv.Magnitude > 12
+		local delay, planned = 0, false
+		local sp, sv, ss = bp, bv, bs
+		local plan = holder and holder ~= me and w:get(ball, Comp.kick_plan)
+		if type(plan) == "table" and typeof(plan.velocity) == "Vector3" then
+			local wait = plan.t - Clock.now()
+			if wait > -2 and wait < 2 then
+				sp, sv, ss = plan.mode ~= 1 and plan.at or bp, plan.velocity, plan.spin or Vector3.zero
+				if wait < 0 then
+					local a, b = Keeper.lead(sp, sv, ss, -wait), Keeper.lead(sp, sv, ss, -wait + 1 / 30)
+					sp, sv = a, (b - a) * 30
+				end
+				delay, planned = math.max(wait, 0), true
+			end
+		end
 		local t, hit
-		if not holder and towardGoal then t, hit = Keeper.plane(bp, bv, bs, side, depth) end
+		if (not holder or planned) and (goal.X - sp.X) * sv.X > 0 and sv.Magnitude > 12 then
+			t, hit = Keeper.plane(sp, sv, ss, side, depth)
+			if t then t += delay end
+		end
 		if t and hit and math.abs(hit.Z) < HALF_W + 2.5 and hit.Y < BAR + 2 then
 			local flat = Vector3.new(hit.X - mePos.X, 0, hit.Z - mePos.Z)
 			local d = flat.Magnitude
@@ -617,16 +699,32 @@ local function keeperStep(now)
 				S.gkShot = nil
 				return
 			end
-			local needCatch = (d < 2.5 and (hit.Y < Keeper.CATCH_RISE or high)) or math.abs(hit.Z) > HALF_W - 0.2 or hit.Y > BAR + 0.3
-			S.gkShot = { t = t, d = d, y = hit.Y, catch = needCatch, ready = tackleReady(), need = d / Keeper.DIVE_SPEED + Keeper.DIVE_REACTION + 0.06, n = ((S.gkShot and S.gkShot.n) or 0) + 1, first = (S.gkShot and S.gkShot.first) or t }
-			if cfg.save and not needCatch and now - (S.lastDive or 0) > 0.8 and tackleReady() then
-				local needed = d / Keeper.DIVE_SPEED + Keeper.DIVE_REACTION + 0.06
-				if t <= needed and d > 0.3 then
+			local reach = w:get(me, Comp.reach) or 1
+			local motion = w:get(me, CComp.motion)
+			local forward = type(motion) == "table" and typeof(motion.forward) == "Vector3" and motion.forward or Vector3.new(-math.sign(goal.X), 0, 0)
+			local dir = Vector3.new(0, 0, hit.Z >= mePos.Z and 1 or -1)
+			local shot = { p = sp, v = sv, s = ss, t = t, delay = delay }
+			local wide = math.abs(hit.Z) > HALF_W - 0.2 or hit.Y > BAR + 0.3
+			local stand = not wide and standCatches(shot, mePos, reach)
+			local g = S.gkShot or { n = 0, first = t }
+			g.t, g.d, g.y, g.n, g.stand, g.wide, g.ready = t, d, hit.Y, g.n + 1, stand, wide, tackleReady()
+			g.planned = g.planned or planned
+			g.speed = sv.Magnitude
+			S.gkShot = g
+			if cfg.save and not wide and not stand and t < 0.85 and now - (S.lastDive or 0) > 0.8 and tackleReady() then
+				local leadNow = t - PRESS_DELAY - 0.015
+				if not g.at or now - g.at > 0.05 then
+					g.at = now
+					g.best = bestLead(shot, side, mePos, dir, forward, math.max((S.meVel or Vector3.zero):Dot(dir), 0), reach, leadNow)
+				end
+				if leadNow <= (g.best or math.min(d / Keeper.DIVE_SPEED + 0.1, 0.2)) + 0.008 then
 					S.gkMove = nil
-					fireContest(flat.Unit, now)
+					S.diveFace = Vector3.new(-math.sign(goal.X), 0, 0)
+					fireContest(dir, now)
 					S.lastDive = now
 					S.gkStatus = ("Dived %.1f studs toward the ball (%.2fs before it crossed)"):format(d, t)
-					logShot(("GK DIVE d %.1f t %.2f y %.1f first seen %.2fs out"):format(d, t, hit.Y, S.gkShot and S.gkShot.first or t))
+					logShot(("GK DIVE d %.1f t %.2f y %.1f speed %.0f first seen %.2fs out%s, best lead %s"):format(d, t, hit.Y, g.speed, g.first,
+						g.planned and " (kick plan)" or "", g.best and ("%.2f"):format(g.best) or "none"))
 					S.gkShot = nil
 					return
 				end
@@ -640,7 +738,7 @@ local function keeperStep(now)
 		if S.gkShot and now - (S.lastDive or 0) < 1 then S.gkShot = nil end
 		if S.gkShot then
 			local g = S.gkShot
-			logShot(("GK NO DIVE frames %d first %.2f last t %.2f need %.2f d %.1f y %.1f catch %s ready %s save %s"):format(g.n, g.first, g.t, g.need, g.d, g.y, tostring(g.catch), tostring(g.ready), tostring(cfg.save)))
+			logShot(("GK NO DIVE frames %d first %.2f last t %.2f d %.1f y %.1f stand %s wide %s ready %s save %s"):format(g.n, g.first, g.t, g.d, g.y, tostring(g.stand), tostring(g.wide), tostring(g.ready), tostring(cfg.save)))
 			S.gkShot = nil
 		end
 		local lineX = goal.X - math.sign(goal.X) * depth
@@ -666,7 +764,7 @@ local function keeperStep(now)
 			local flat = sp and Vector3.new(sp.X - mePos.X, 0, sp.Z - mePos.Z)
 			local nearGoal = sp and ((sp - goal) * Vector3.new(1, 0, 1)).Magnitude < 28
 			if flat and nearGoal and flat.Magnitude < RUSH_RANGE and flat.Magnitude > 0.3 then
-				S.gkMove = nil
+				S.gkMove, S.diveFace = nil, nil
 				fireContest(flat.Unit, now)
 				S.lastDive = now
 				S.gkStatus = ("Dived at the %s %.1f studs away"):format(read.kind, flat.Magnitude)
@@ -790,13 +888,21 @@ do
 	local oldPressed
 	oldPressed = hookfunction(Actions.pressed, function(name, ...)
 		local s = st()
-		if name == "dribble" and s and s.dribbleUntil and os.clock() < s.dribbleUntil then return true end
+		if name == "dribble" and s then
+			if s.dribbleCheck then pcall(s.dribbleCheck) end
+			if s.dribbleUntil and os.clock() < s.dribbleUntil then return true end
+		end
 		if (name == "tackle" or (name == "dive" and s and s.isKeeper)) and s and s.pressAt then
 			local now = os.clock()
 			if now >= s.pressAt and now < s.pressUntil then
 				s.pressHits = (s.pressHits or 0) + 1
 				return true
 			end
+		end
+		if name == "tackle" and s and cfg.tackleLock and not s.isKeeper then
+			local real = oldPressed(name, ...)
+			if real and s.tackleBall and s.tackleBall() then return false end
+			return real
 		end
 		if name == "jump" and s and s.jumpPress then
 			s.jumpPress = nil
@@ -866,7 +972,7 @@ do
 	local oldCamera
 	oldCamera = hookfunction(Look.camera, function(...)
 		local s = st()
-		if steering(s) then return s.tackleDir end
+		if steering(s) then return s.isKeeper and s.diveFace or s.tackleDir end
 		return oldCamera(...)
 	end)
 end
@@ -896,8 +1002,8 @@ end
 
 local function lockStep(me)
 	S.lockMove = nil
-	if not cfg.lockOn or S.isKeeper or not me then S.lockStatus = nil return end
-	local on = cfg.lockMode == "Always" or S.lockActive
+	if not (cfg.lockOn or S.ballLockUntil) or S.isKeeper or not me then S.lockStatus = nil return end
+	local on = S.ballLockUntil or cfg.lockMode == "Always" or S.lockActive
 	if not on and cfg.lockMode == "Hold Key" then
 		local ok, key = pcall(function() return Enum.KeyCode[cfg.lockKey] end)
 		on = ok and key and UIS:IsKeyDown(key) and not UIS:GetFocusedTextBox()
@@ -946,7 +1052,7 @@ end
 
 local function chaseStep(me, myE, w)
 	S.chaseMove = nil
-	if not cfg.chase or S.isKeeper or not (me and myE and w) then S.chaseStatus = nil return end
+	if not (cfg.chase or S.ballLockUntil) or S.isKeeper or not (me and myE and w) then S.chaseStatus = nil return end
 	if S.lockMove then return end
 	local _, holder, bp, bv = looseBall(w)
 	if holder or not bp then S.chaseStatus = "Ball isn't loose" return end
@@ -1035,6 +1141,69 @@ local function posStep()
 	end)
 end
 
+function S.dribbleCheck()
+	if not cfg.dribble or os.clock() - (S.lastDrib or 0) <= 0.25 then return end
+	local me, myE, w = myPos()
+	local ball = ballPos()
+	if not (me and w and ball) or (ball - me).Magnitude >= 6 then return end
+	local now = Clock.server()
+	local live = Contest.TACKLE_STARTUP + Contest.TACKLE_WINDOW + 0.15
+	local ms = w:get(myE, Comp.side)
+	for e in w:query(Comp.CHARACTER) do
+		local act = e ~= myE and w:get(e, Comp.action)
+		local es = act and w:get(e, Comp.side)
+		if act and act.kind == 1 and act.at and now - act.at < live and act.at ~= S.counteredAt[e] and (not ms or es ~= ms) then
+			local p, dir = entPos(w, e), aimOf(w, e)
+			local to = p and (me - p) * FLAT
+			local along = to and to.Magnitude
+			local dot = along and along > 0.1 and dir and dir:Dot(to.Unit) or 1
+			local near = Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 3
+			if along and (along < 3 or (along < near and dot > 0.3) or (along < near + 5 and dot > 0.85)) then
+				S.counteredAt[e] = act.at
+				S.counterTackleAt = act.at
+				S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
+				S.dribbleStatus = ("Countered a tackle (%.1f studs, %.2fs into it)"):format(along, now - act.at)
+				return
+			end
+		end
+	end
+end
+
+function S.tackleBall()
+	local me, myE, w = myPos()
+	if not me or not tackleReady() then return false end
+	local ball, holder, bp, bv = looseBall(w)
+	if not ball or holder == myE then return false end
+	local side = w:get(myE, Comp.side)
+	if holder and side and w:get(holder, Comp.side) == side then return false end
+	local at, vel = bp, bv
+	if holder then
+		at = entPos(w, holder)
+		local tr
+		local best
+		for m, t in pairs(S.track) do
+			local d = at and ((t.pos - at) * FLAT).Magnitude
+			if d and d < 4 and (not best or d < best) then best, tr = d, t end
+		end
+		vel = tr and tr.vel
+	end
+	if not at or ((at - me) * FLAT).Magnitude > 20 then return false end
+	local dir = interceptDir(me, at, (vel or Vector3.zero) * FLAT) or ((at - me) * FLAT).Unit
+	if dir ~= dir then return false end
+	fireContest(dir, os.clock())
+	S.tackleStatus = ("Locked your tackle onto the ball %.1f studs away"):format(((at - me) * FLAT).Magnitude)
+	return true
+end
+
+local function ballLockStep(myE, w)
+	if not S.ballLockUntil then return end
+	local _, holder = looseBall(w)
+	local side = w:get(myE, Comp.side)
+	if os.clock() > S.ballLockUntil or not cfg.tackleLock or S.isKeeper or holder == myE or (holder and side and w:get(holder, Comp.side) == side) then
+		S.ballLockUntil = nil
+	end
+end
+
 local lastSolve = 0
 table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 	if os.clock() - (S.prunedAt or 0) > 5 then
@@ -1048,33 +1217,6 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 		local tr = S.track[m]
 		if tr then tr.vel = tr.vel:Lerp((p - tr.pos) / math.max(dt, 1 / 240), 0.3) tr.pos = p
 		else S.track[m] = { pos = p, vel = Vector3.zero } end
-	end
-
-	if cfg.dribble and os.clock() - (S.lastDrib or 0) > 0.25 then
-		local me, myE, w = myPos()
-		local ball = ballPos()
-		if me and w and ball and (ball - me).Magnitude < 6 then
-			local now = Clock.server()
-			local live = Contest.TACKLE_STARTUP + Contest.TACKLE_WINDOW + 0.15
-			local ms = w:get(myE, Comp.side)
-			for e in w:query(Comp.CHARACTER) do
-				local act = e ~= myE and w:get(e, Comp.action)
-				local es = act and w:get(e, Comp.side)
-				if act and act.kind == 1 and act.at and now - act.at < live and act.at ~= S.counteredAt[e] and (not ms or es ~= ms) then
-
-					local p, dir = entPos(w, e), aimOf(w, e)
-					local to = p and (me - p) * Vector3.new(1, 0, 1)
-					local along = to and to.Magnitude
-					if along and along < Contest.TACKLE_REACH * Contest.TACKLE_REACH_MOST + 3 and (along < 3 or not dir or dir:Dot(to.Unit) > 0.3) then
-						S.counteredAt[e] = act.at
-						S.counterTackleAt = act.at
-						S.dribbleUntil, S.lastDrib = os.clock() + 0.05, os.clock()
-						S.dribbleStatus = ("Countered a tackle (%.1f studs, %.2fs into it)"):format(along, now - act.at)
-						break
-					end
-				end
-			end
-		end
 	end
 	do
 		local me = myPos()
@@ -1107,9 +1249,10 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 		S.ballPrevPos = bp
-		lockStep(me)
 		do
 			local _, myE, w = myPos()
+			if myE then ballLockStep(myE, w) end
+			lockStep(me)
 			chaseStep(me, myE, w)
 			jumpStep(me, myE, w)
 			passStep(me, myE, w)
@@ -1253,6 +1396,7 @@ local tack = playTab:Section({ name = "Auto Tackle", side = "right" })
 toggle(tack, "Auto Tackle", "tackle")
 tack:Dropdown({ name = "Tackle Timing", items = { "Instant", "After Dribble" }, default = cfg.tackleMode, NoSave = true, Callback = setCfg("tackleMode") })
 slider(tack, "Lock-on Range", 6, 20, "tackleRange")
+toggle(tack, "Lock Tackles To Ball", "tackleLock")
 liveLabel(tack, function() return S.tackleStatus or "Eze Hub - locks onto the ball carrier and slides only when the hit is certain" end)
 local lock = playTab:Section({ name = "Defensive Lock-On", side = "right" })
 toggle(lock, "Lock-On", "lockOn")
