@@ -1,4 +1,4 @@
-local VERSION = "1.6.1"
+local VERSION = "1.8.1"
 
 local G = getgenv and getgenv() or _G
 local TOKEN = {}
@@ -25,7 +25,7 @@ local cfg = {
 	skins = false, wraps = {}, models = {},
 	noJumpCd = false, noWallLimit = false, noSlideCd = false, airJumps = 0,
 	autoBhop = false, speedBoost = false, speedMult = 1.1, slideBoost = false, slideSpeed = 72,
-	chain = false, chainKey = "X", chainSlide = 0.18, chainTaps = 2, chainWalls = true, circle = false, circleDist = 8, circleRange = 120, circleLook = false, circleFlip = true, dodgeTime = 0.12, dodgeJump = 7, keysWin = true, climbJumps = 2,
+	chain = false, chainKey = "X", chainSlide = 0.18, chainTaps = 2, chainWalls = true, circle = false, circleDist = 8, circleRange = 120, circleLook = false, circleFlip = true, dodgeTime = 0.12, keysWin = true, climbJumps = 2,
 }
 if isfile and isfile(CFG_FILE) then
 	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CFG_FILE)) end)
@@ -572,36 +572,55 @@ local function circleDir(pos, enemyPos, enemyLook, dist, sign)
 	return (side - out * math.clamp((r - dist) / dist * 1.5, -1.5, 3)).Unit
 end
 
-local PATTERNS = {
-	{ 85, -85, 85, -85, 0 },
-	{ 0, 170, 0, 170, 0, 0 },
-	{ 50, -50, 50, -50 },
-	{ 90, -90, 175, 0, 0 },
-	{ 95, 50, 0, -50 },
-	{ 70, -70, 0, 70, -70, 0 },
-}
-
 local function pickDodge(now)
-	local list = chain.pattern
-	chain.beat = (chain.beat or 0) + 1
-	if not list or chain.beat > #list then
-		local pick
-		repeat pick = PATTERNS[math.random(#PATTERNS)] until pick ~= list
-		list, chain.pattern, chain.beat = pick, pick, 1
-		chain.swing = math.random() < 0.5 and 1 or -1
+	local pace = cfg.dodgeTime / 0.12
+	if now >= (chain.driftEnd or 0) then
+		if math.random() < 0.6 then chain.sign = -chain.sign end
+		chain.driftEnd = now + 0.7 + math.random() * 0.9
 	end
-	chain.turn = list[chain.beat] * chain.swing + (math.random() - 0.5) * 16
-	chain.dodgeEnd = now + cfg.dodgeTime * (0.8 + math.random() * 0.4) * (chain.threat and 0.85 or 1)
+	chain.fake = not chain.fake and math.random() < 0.4
+	chain.side = chain.fake and -chain.sign or chain.sign
+	local long = chain.style == "carve" and 1.5 or chain.style == "burst" and 0.75 or 1
+	chain.leanFrom, chain.leanTo = 45 + math.random() * 50, 45 + math.random() * 50
+	chain.lean, chain.legAt = chain.leanFrom, now
+	chain.dodgeEnd = now + pace * long * (chain.fake and 0.07 + math.random() * 0.07 or 0.14 + math.random() * 0.2)
 	chain.dodges = (chain.dodges or 0) + 1
+end
+
+local function curveLean(now)
+	if not chain.leanTo then return end
+	local t = math.clamp((now - chain.legAt) / math.max(chain.dodgeEnd - chain.legAt, 0.05), 0, 1)
+	chain.lean = chain.leanFrom + (chain.leanTo - chain.leanFrom) * t
+end
+
+local function sideOf(line)
+	return Vector3.new(-line.Z, 0, line.X)
+end
+
+local function leanDir(forward, across, deg)
+	return (forward * math.cos(math.rad(deg)) + across * math.sin(math.rad(deg))).Unit
 end
 
 local function dodgeDir(pos, enemyPos, enemyLook, dist)
 	local out = flat(pos - enemyPos)
-	if out.Magnitude < 0.1 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
-	if out.Magnitude > dist * 1.8 then return spin(out.Unit * -1, chain.turn) end
+	local r = out.Magnitude
+	if r < 0.1 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
+	out = out.Unit
+	local side, lean = chain.side or chain.sign, chain.lean or 70
+	if r > dist * 1.8 then return leanDir(-out, sideOf(out) * side, r > 40 and lean * 0.6 or r > 25 and lean * 0.8 or lean) end
 	local look = flat(enemyLook)
-	if look.Magnitude > 0.01 and look.Unit:Dot(out.Unit) < -0.5 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
-	return spin(circleDir(pos, enemyPos, enemyLook, dist, chain.sign), chain.turn)
+	if look.Magnitude > 0.01 and look.Unit:Dot(out) < -0.5 then return circleDir(pos, enemyPos, enemyLook, dist, chain.sign) end
+	return spin(circleDir(pos, enemyPos, enemyLook, dist, side), lean - 70)
+end
+
+local function weaveDir(base, line)
+	local side, lean = chain.side or chain.sign, chain.lean or 70
+	if line then
+		local across = sideOf(line)
+		if math.abs(base:Dot(across)) > 0.6 then return spin(base, (lean - 70) * 2.2 * side) end
+		return leanDir(base, across * side, math.min(lean, 68))
+	end
+	return leanDir(base, sideOf(base) * side, lean * 0.45)
 end
 
 local LOOK_AHEAD = 16
@@ -940,8 +959,7 @@ local function steer(pos, enemyPos, enemyLook, now, params)
 		chain.mode = "dodge"
 		if rise > -3 and r <= cfg.circleDist * 1.8 then chain.drop = 9 end
 		local want = cfg.circleFlip and dodgeDir(pos, enemyPos, enemyLook, cfg.circleDist) or circleDir(pos, enemyPos, enemyLook, cfg.circleDist, chain.sign)
-		if r > cfg.circleDist * 1.8 then return openDir(pos, want, params, math.min(LOOK_AHEAD, r), 1.8) end
-		return openDir(pos, want, params)
+		return openDir(pos, want, params, math.clamp(r, 5, 9), 1.8)
 	end
 	chain.mode = "route"
 	if rise < -6 and seen then
@@ -965,9 +983,13 @@ local function steer(pos, enemyPos, enemyLook, now, params)
 		end
 		if step.kind == "leap" and dist > 4 then return dir, 0, { dir = dir, top = step.pos.Y - 3, gap = 0, up = up, leap = dist } end
 		if step.kind ~= "walk" or dist < 3 then return dir, 0 end
-		if dist > 9 and cfg.circleFlip then
-			local weave = spin(dir, 35 * (chain.dodges % 2 == 0 and 1 or -1))
-			if clearance(pos, weave, params, 10) >= 10 and hasFloor(pos, weave, 10, params) then return weave, 0 end
+		if dist > 6 and cfg.circleFlip then
+			local line = seen and flat(pos - enemyPos).Unit or nil
+			for _ = 1, 2 do
+				local weave = weaveDir(dir, line)
+				if clearance(pos, weave, params, 7) >= 7 and floorBetween(pos, weave, 7, params) then return weave, 0 end
+				chain.side = -(chain.side or chain.sign)
+			end
 		end
 		return openDir(pos, dir, params, math.clamp(dist, 3, LOOK_AHEAD), 3)
 	end
@@ -980,6 +1002,28 @@ end
 
 local function voidUnder(pos, params)
 	return workspace:Raycast(pos + Vector3.new(0, 1, 0), Vector3.new(0, -60, 0), params) == nil
+end
+
+local function wayOff(pos, want, strict, params)
+	local best, bestScore
+	local edges = 0
+	for deg = 0, 337.5, 22.5 do
+		local try = spin(want, deg)
+		if not floorBetween(pos, try, 7, params) then
+			edges += 1
+			local toward = try:Dot(want)
+			local room = (not strict or toward > -0.2) and clearance(pos, try, params, 12) or 0
+			if room >= 6 then
+				local reach = math.min(room - 1, 9)
+				local ground = workspace:Raycast(pos + try * reach + Vector3.new(0, 1, 0), Vector3.new(0, -60, 0), params)
+				if ground and pos.Y - ground.Position.Y > 5 and (room < 12 or not voidUnder(pos + try * 16, params)) then
+					local score = toward * 3 + room * 0.1 - math.max(pos.Y - ground.Position.Y - 20, 0) * 0.05
+					if not bestScore or score > bestScore then best, bestScore = try, score end
+				end
+			end
+		end
+	end
+	return best, edges
 end
 
 local function circleTarget(root)
@@ -1026,6 +1070,22 @@ local function onFloor(pos, params)
 	return workspace:Raycast(pos, Vector3.new(0, -4.5, 0), params) ~= nil
 end
 
+local function snapAway(root, eroot, line, keys, now)
+	if now < (chain.snapNext or 0) or eroot.CFrame.LookVector:Dot((root.Position - eroot.Position).Unit) < 0.98 then return false end
+	local across = sideOf(line)
+	local heading = root.AssemblyLinearVelocity:Dot(across) > 0 and 1 or -1
+	local side = math.random() < 0.65 and -heading or heading
+	if keys and keys:Dot(across * side) < -0.25 then side = -side end
+	chain.sign, chain.side, chain.fake = side, side, false
+	chain.leanFrom, chain.leanTo = 90, 60 + math.random() * 25
+	chain.lean, chain.legAt = 90, now
+	chain.dodgeEnd = now + 0.12 + math.random() * 0.14
+	chain.driftEnd = now + 0.5 + math.random() * 0.6
+	chain.snapNext = chain.dodgeEnd + 0.08 + math.random() * 0.25
+	chain.snapped = true
+	return true
+end
+
 local function chainDir(root)
 	local now = os.clock()
 	chain.tight, chain.wantClimb, chain.mode = false, nil, nil
@@ -1037,27 +1097,36 @@ local function chainDir(root)
 		pickDodge(now)
 		switched = true
 	end
+	curveLean(now)
 	local changed = keys and (not chain.lastKeys or chain.lastKeys:Dot(keys) < 0.9)
 	chain.lastKeys = keys
 	if changed and cfg.keysWin and cfg.circle and cfg.circleFlip then switched = true end
+	local params = HitDetection.worldOnly()
+	params.CollisionGroup = root.CollisionGroup
+	local eroot = circleTarget(root)
+	local line
+	if eroot and cfg.circleFlip and not workspace:Raycast(root.Position, eroot.Position - root.Position, params) then
+		line = flat(root.Position - eroot.Position)
+		line = line.Magnitude > 0.5 and line.Unit or nil
+		if line and snapAway(root, eroot, line, cfg.keysWin and keys or nil, now) then switched = true end
+	end
+	if chain.freeUntil and now < chain.freeUntil then return chain.freeDir, switched end
 	if not cfg.circle or (cfg.keysWin and keys) then
 		chain.target = nil
 		if chain.climb and not (keys and chain.climb.leap and chain.climb.dir:Dot(keys) > 0.3) then chain.climb = nil end
 		if not keys or not cfg.circle or not cfg.circleFlip then return keys or ahead, false end
-		local params = HitDetection.worldOnly()
-		params.CollisionGroup = root.CollisionGroup
 		if not chain.climb and onFloor(root.Position, params) and not floorBetween(root.Position, keys, 6, params) then
 			chain.wantClimb = findLanding(root.Position, keys, params, LEAP_AHEAD)
 			return chain.wantClimb and chain.wantClimb.dir or keys, switched
 		end
-		local turn = math.clamp(chain.turn, -55, 55)
-		for _, deg in ipairs({ turn, -turn }) do
-			local weave = spin(keys, deg)
-			if clearance(root.Position, weave, params, 7) >= 7 then return weave, switched end
+		for _ = 1, 2 do
+			local weave = weaveDir(keys, line)
+			if clearance(root.Position, weave, params, 6) >= 6 then return weave, switched end
+			chain.side = -(chain.side or chain.sign)
 		end
-		return keys, switched
+		local glide = openDir(root.Position, keys, params, 5, 3)
+		return glide:Dot(keys) > -0.1 and glide or keys, switched
 	end
-	local eroot = circleTarget(root)
 	if eroot ~= chain.target then
 		chain.target = eroot
 		chain.route, chain.bestR, chain.bestAt, chain.force = nil, nil, now, 0
@@ -1066,8 +1135,6 @@ local function chainDir(root)
 			chain.sign = Vector3.new(-out.Z, 0, out.X):Dot(eroot.CFrame.LookVector) <= 0 and 1 or -1
 		end
 	end
-	local params = HitDetection.worldOnly()
-	params.CollisionGroup = root.CollisionGroup
 	local open, turned, climb
 	if eroot then
 		if chain.route and now - chain.routeAt > 2 then chain.route = nil end
@@ -1076,7 +1143,7 @@ local function chainDir(root)
 		chain.wantClimb = climb
 	else
 		chain.drop = 9
-		open, turned = openDir(root.Position, cfg.circleFlip and spin(ahead, chain.turn) or ahead, params)
+		open, turned = openDir(root.Position, cfg.circleFlip and weaveDir(ahead) or ahead, params, 9, 1.8)
 	end
 	if chain.mode ~= "route" and not chain.climb and onFloor(root.Position, params) and not floorBetween(root.Position, open, 6, params) then
 		local spot = findLanding(root.Position, open, params, LEAP_AHEAD, true)
@@ -1117,8 +1184,42 @@ local function crouchTap(down)
 	GunModule.triggerCrouchSlide(down and Enum.UserInputState.Begin or Enum.UserInputState.End)
 end
 
+local function between(low, high)
+	return low + math.random() * (high - low)
+end
+
+local STYLES = {
+	burst = { slide = { 0.05, 0.12 }, tap = { 0.03, 0.08 }, feint = 0.3, taps = 1 },
+	carve = { slide = { 0.2, 0.42 }, tap = { 0.06, 0.13 }, feint = 0.35, taps = 0 },
+	hop = { slide = { 0.04, 0.08 }, tap = { 0.1, 0.22 }, feint = 0, taps = 2 },
+}
+local STYLE_NAMES = { "burst", "burst", "carve", "carve", "hop" }
+
+local function rollTempo()
+	local now = os.clock()
+	if not chain.style or now > chain.styleEnd then
+		chain.style, chain.styleEnd = STYLE_NAMES[math.random(#STYLE_NAMES)], now + between(0.6, 1.8)
+	end
+	local style, pace = STYLES[chain.style], cfg.dodgeTime / 0.12
+	chain.slideFor = pace * between(style.slide[1], style.slide[2])
+	chain.feint = math.random() < style.feint
+	chain.tapAt = between(style.tap[1], style.tap[2])
+	chain.tapGap = between(0.025, 0.05)
+	chain.tapCount = math.random(1, cfg.chainTaps + style.taps)
+	chain.airSpeed = between(50, 62)
+end
+
 local function setChainState(state)
 	chain.state, chain.since, chain.taps = state, os.clock(), 0
+	if state == "slide" or not chain.tapAt then rollTempo() end
+end
+
+local function tapCrouch(now)
+	local tap = math.floor((now - chain.since - chain.tapAt) / chain.tapGap)
+	if tap >= 0 and chain.taps < chain.tapCount * 2 - 1 and tap >= chain.taps then
+		crouchTap(chain.taps % 2 == 0)
+		chain.taps += 1
+	end
 end
 
 S.chain, S.move = chain, move
@@ -1126,7 +1227,7 @@ S.chain, S.move = chain, move
 local function stopChain()
 	if not chain.active then return end
 	chain.active, chain.target, chain.move, chain.climb, chain.route = false, nil, nil, nil, nil
-	chain.airAt, chain.kick, chain.kickUntil = nil, nil, nil
+	chain.kickUntil, chain.kick, chain.stuckPos, chain.freeUntil, chain.camp = nil, nil, nil, nil, nil
 	pcall(crouchTap, false)
 	if move.slideFn and debug.getupvalue(move.slideFn, 1) == true and GunModule.cancelSlide then pcall(GunModule.cancelSlide) end
 	setChainState("ground")
@@ -1175,7 +1276,7 @@ local function climbStep(c, root, now, sliding, grounded)
 	return true
 end
 
-local KICK_REACH = 10
+local KICK_REACH = 6
 
 local function kickParams()
 	local params = HitDetection.worldOnly()
@@ -1209,7 +1310,7 @@ local function kickStep(k, root, want, now, sliding, grounded)
 	local params = kickParams()
 	local hit = workspace:Raycast(root.Position, k.out * -(KICK_REACH + 4), params)
 	local turnedAway = cfg.keysWin and chain.lastKeys and math.abs(chain.lastKeys:Dot(k.out)) > 0.8
-	if not hit or turnedAway or now - k.at > 0.7 or (grounded and now - k.at > 0.2) then
+	if not hit or turnedAway or now - k.at > 0.35 or (grounded and now - k.at > 0.2) then
 		chain.kick = nil
 		return false
 	end
@@ -1221,7 +1322,9 @@ local function kickStep(k, root, want, now, sliding, grounded)
 		chain.kick = nil
 		if wallJump() then
 			chain.walls += 1
-			chain.wallAt, chain.kickUntil, chain.kickDir = now, now + 0.26, (k.out + along * 0.9).Unit
+			chain.wallAt, chain.kickUntil, chain.kickDir = now, now + 0.12, (k.out + along * 1.2).Unit
+			chain.kickBan = now + between(2.5, 5)
+			root.AssemblyLinearVelocity = chain.kickDir * 58 + Vector3.new(0, 28, 0)
 			setChainState("air")
 		else
 			chain.kickBan = now + 0.8
@@ -1235,7 +1338,7 @@ local function kickStep(k, root, want, now, sliding, grounded)
 end
 
 local function tryKick(root, hum, want, now, sliding, grounded)
-	if not cfg.chainWalls or chain.wantClimb or chain.walls >= 2 or now < (chain.kickBan or 0) or now - chain.wallAt < (grounded and 0.8 or 0.3) or now < (chain.kickLook or 0) then return false end
+	if not cfg.chainWalls or chain.wantClimb or chain.walls >= 1 or now < (chain.kickBan or 0) or now < (chain.kickLook or 0) then return false end
 	if chain.mode == "route" and (chain.goalDist or 0) < 12 then return false end
 	chain.kickLook = now + 0.08
 	local params = kickParams()
@@ -1251,6 +1354,62 @@ local function tryKick(root, hum, want, now, sliding, grounded)
 	return true
 end
 
+local function breakFree(root, now)
+	local params = HitDetection.worldOnly()
+	params.CollisionGroup = root.CollisionGroup
+	local keys = cfg.keysWin and chain.lastKeys
+	local best, bestScore
+	for deg = 0, 345, 15 do
+		local try = spin(Vector3.new(0, 0, -1), deg)
+		if not keys or try:Dot(keys) > -0.2 then
+			local room = clearance(root.Position, try, params, 14)
+			local score = room + (keys and try:Dot(keys) * 4 or 0) + math.random() * 3 - (floorBetween(root.Position, try, 6, params) and 0 or 8)
+			if room > 3 and (not bestScore or score > bestScore) then best, bestScore = try, score end
+		end
+	end
+	if not best then return end
+	chain.climb, chain.kick, chain.route = nil, nil, nil
+	chain.freeDir, chain.freeUntil = best, now + 0.35
+	chain.climbBan, chain.kickBan = now + 1, math.max(chain.kickBan or 0, now + 1)
+	chain.slideFor = 0
+end
+
+local function watchStuck(root, now)
+	if not chain.stuckPos or (root.Position - chain.stuckPos).Magnitude > 4 then
+		chain.stuckPos, chain.stuckAt = root.Position, now
+	elseif now - chain.stuckAt > 0.3 then
+		chain.stuckPos, chain.stuckAt = root.Position, now
+		breakFree(root, now)
+	end
+end
+
+local function leaveLedge(root, hum, now)
+	local spot = chain.camp
+	if not spot or flat(root.Position - spot.pos).Magnitude > 11 or math.abs(root.Position.Y - spot.pos.Y) > 9 then
+		chain.camp = { pos = root.Position, at = now }
+		return
+	end
+	if now - spot.at < 0.9 or now < (spot.nextLook or 0) or chain.climb or hum.FloorMaterial == Enum.Material.Air then return end
+	spot.nextLook = now + 0.15
+	local params = HitDetection.worldOnly()
+	params.CollisionGroup = root.CollisionGroup
+	local keys = cfg.keysWin and chain.lastKeys
+	local want = keys or flat(camera.CFrame.LookVector)
+	local eroot = not keys and chain.target
+	if eroot then
+		local off = eroot.Position - root.Position
+		if flat(off).Magnitude < 14 and math.abs(off.Y) < 5 then return end
+		want = flat(off)
+	end
+	if want.Magnitude < 0.01 then return end
+	local out, edges = wayOff(root.Position, want.Unit, keys and true or false, params)
+	if not out or edges < 4 then return end
+	chain.camp, chain.kick, chain.route, chain.wantClimb = nil, nil, nil, nil
+	chain.freeDir, chain.freeUntil = out, now + 0.5
+	chain.climbBan, chain.kickBan = now + 0.6, math.max(chain.kickBan or 0, now + 0.6)
+	chain.slideFor, chain.feint = 0, false
+end
+
 local function chainStep(dt)
 	local char = LP.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1263,14 +1422,22 @@ local function chainStep(dt)
 		chain.active, chain.walls = true, 0
 		setChainState("ground")
 	end
+	watchStuck(root, os.clock())
+	if cfg.circle and cfg.circleFlip then leaveLedge(root, hum, os.clock()) end
 	local dir, switched = chainDir(root)
 	chain.move = dir
 	chain.steps += 1
 	local now = os.clock()
 	local sliding = debug.getupvalue(slide, 1) == true
 	local grounded = hum.FloorMaterial ~= Enum.Material.Air
-	if not sliding or not grounded or not chain.airAt then chain.airAt = now end
-	local stale = now - chain.airAt > math.max(0.55, cfg.chainSlide + 0.1) and (chain.mode ~= "route" or (chain.goalDist or 0) > 8)
+	if chain.snapped then
+		chain.snapped = false
+		if sliding then
+			chain.slideFor = math.min(chain.slideFor or 0, now - chain.since)
+		elseif not grounded and chain.taps == 0 then
+			chain.tapAt = now - chain.since
+		end
+	end
 	local locked = chain.tight or (cfg.circle and cfg.keysWin and chain.lastKeys ~= nil)
 	local alpha = locked and 1 or 1 - math.exp(-dt * 12)
 
@@ -1300,8 +1467,8 @@ local function chainStep(dt)
 	if chain.mode == "route" and not grounded then
 		if sliding then GunModule.cancelSlide() end
 		if chain.state ~= "air" then setChainState("air") end
-		crouchTap(false)
-		local push = dir * math.clamp((chain.goalDist or 8) * 4, 6, 45)
+		tapCrouch(now)
+		local push = dir * math.clamp((chain.goalDist or 8) * 8, 14, 55)
 		root.AssemblyLinearVelocity = Vector3.new(push.X, root.AssemblyLinearVelocity.Y, push.Z)
 		return
 	end
@@ -1311,30 +1478,27 @@ local function chainStep(dt)
 			setChainState("slide")
 		end
 		crouchTap(false)
-		if switched and grounded and not stale and (chain.mode == "route" or (chain.dodges % cfg.dodgeJump ~= 0)) then
-			GunModule.cancelSlide()
-			debug.setupvalue(slide, 2, true)
-			debug.setupvalue(slide, 4, 0)
-			crouchTap(true)
-			if debug.getupvalue(slide, 1) ~= true then slide() end
-			if debug.getupvalue(slide, 1) == true then
-				debug.setupvalue(slide, 27, dir * flat(debug.getupvalue(slide, 27)).Magnitude)
-			end
-			setChainState("slide")
-			return
-		end
+		local dodging = cfg.circle and cfg.circleFlip
 		local vel = flat(debug.getupvalue(slide, 27))
 		if vel.Magnitude > 1 then
-			local turned = vel.Unit:Lerp(dir, alpha)
-			if turned.Magnitude > 0.05 then debug.setupvalue(slide, 27, turned.Unit * vel.Magnitude) end
+			local turned = vel.Unit:Lerp(dir, switched and 1 or alpha)
+			if turned.Magnitude > 0.05 then debug.setupvalue(slide, 27, turned.Unit * (dodging and math.max(vel.Magnitude, 45) or vel.Magnitude)) end
 		end
-		local dodging = cfg.circle and cfg.circleFlip
-		if (stale and grounded) or (dodging and (switched or now - chain.since > cfg.dodgeTime * 2)) or (not dodging and now - chain.since >= cfg.chainSlide) then
-			if grounded then
+		local length = dodging and chain.slideFor or cfg.chainSlide
+		if now - chain.since >= length then
+			if grounded and dodging and chain.feint then
+				local speed = math.max(vel.Magnitude, 50)
+				GunModule.cancelSlide()
+				debug.setupvalue(slide, 2, true)
+				debug.setupvalue(slide, 4, 0)
+				slide()
+				if debug.getupvalue(slide, 1) == true then debug.setupvalue(slide, 27, dir * speed) end
+				setChainState("slide")
+			elseif grounded and (chain.mode ~= "route" or (chain.goalDist or 0) > 8) then
 				setChainState("air")
 				GunModule.slideJump()
 				GunModule.jump(hum)
-			elseif now - chain.since > cfg.chainSlide + 0.25 then
+			elseif not grounded and now - chain.since > length + 0.25 then
 				GunModule.cancelSlide()
 				setChainState("air")
 			end
@@ -1359,19 +1523,14 @@ local function chainStep(dt)
 	local vel = root.AssemblyLinearVelocity
 	local speed = flat(vel).Magnitude
 	if speed > 1 then
-		if switched then speed = math.max(speed, 40) end
+		if cfg.circle and cfg.circleFlip then speed = math.max(speed, chain.airSpeed or 50) end
 		local turned = flat(vel).Unit:Lerp(dir, (switched or locked) and 1 or alpha * 0.6)
 		if turned.Magnitude > 0.05 then
 			turned = turned.Unit * speed
 			root.AssemblyLinearVelocity = Vector3.new(turned.X, vel.Y, turned.Z)
 		end
 	end
-	local wait = now - chain.wallAt < 0.3 and 0.28 or 0.1
-	local tap = math.floor((now - chain.since - wait) / 0.03)
-	if tap >= 0 and chain.taps < cfg.chainTaps * 2 - 1 and tap >= chain.taps then
-		crouchTap(chain.taps % 2 == 0)
-		chain.taps += 1
-	end
+	tapCrouch(now)
 end
 
 local weaponList = {}
@@ -1626,12 +1785,11 @@ cc:Toggle({ name = "Circle Enemy While Chaining", default = cfg.circle, Callback
 cc:Slider({ name = "Circle Distance (studs)", min = 5, max = 20, default = cfg.circleDist, decimals = 0, Callback = setCfg("circleDist") })
 cc:Slider({ name = "Start Range (studs)", min = 15, max = 250, default = cfg.circleRange, decimals = 0, Callback = setCfg("circleRange") })
 cc:Toggle({ name = "Dodge With Crouch Cancels", default = cfg.circleFlip, Callback = setCfg("circleFlip") })
-cc:Slider({ name = "Dodge Speed (seconds per switch)", min = 0.08, max = 0.4, default = cfg.dodgeTime, decimals = 2, Callback = setCfg("dodgeTime") })
-cc:Slider({ name = "Jump Every (switches)", min = 2, max = 10, default = cfg.dodgeJump, decimals = 0, Callback = setCfg("dodgeJump") })
+cc:Slider({ name = "Dodge Speed (lower is faster)", min = 0.08, max = 0.4, default = cfg.dodgeTime, decimals = 2, Callback = setCfg("dodgeTime") })
 cc:Slider({ name = "Max Wall Climb Jumps", min = 0, max = 4, default = cfg.climbJumps, decimals = 0, Callback = setCfg("climbJumps") })
 cc:Toggle({ name = "My WASD Keys Take Over", default = cfg.keysWin, Callback = setCfg("keysWin") })
 cc:Toggle({ name = "Keep Enemy In View", default = cfg.circleLook, Callback = setCfg("circleLook") })
-cc:Label({ name = "Needs Slide Chain on. Hold the chain key and aim: it shuffles left and right, fakes back and forth, zigzags and hooks its way to the nearest enemy, then cuts in behind them. It learns the map around you and climbs, drops or leaps to reach them. On rooftops it jumps from one column to the next, or drops down if nothing is close. With My WASD Keys Take Over on, any direction key you hold decides where you go and it weaves around that. More than one wall climb jump needs No Wall Jump Limit, and long climbs can look like flying." })
+cc:Label({ name = "Needs Slide Chain on. Hold the chain key and aim: it slides, jumps, cancels with C and changes direction at random moments so nobody can read the rhythm, then cuts in behind the nearest enemy. The moment an enemy aims right at you, it snaps the other way. It learns the map around you and climbs, drops or leaps when it has to. With My WASD Keys Take Over on, any direction key you hold decides where you go and it weaves around that. More than one wall climb jump needs No Wall Jump Limit, and long climbs can look like flying." })
 
 local infoTab = win:Tab({ name = "Info", icon = "lucide:info" })
 local inf = infoTab:Section({ name = "Eze Hub " .. VERSION, side = "left" })
