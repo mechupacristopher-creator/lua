@@ -515,6 +515,12 @@ function library:window(props)
 	accent_gradient(openBtn, 45)
 	edge(openBtn, 0.4, 0.7)
 	label(openBtn, { Size = dim2(1, 0, 1, 0), Text = "EH", FontFace = library.bold, TextSize = 14, TextColor3 = Theme.Ink, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 41 })
+	local function clamp_open_button()
+		local s, p = screen.AbsoluteSize, openBtn.AbsolutePosition
+		if s.X < 60 or s.Y < 60 then return end
+		local x, y = math.clamp(p.X, 0, s.X - 50), math.clamp(p.Y, 0, s.Y - 50)
+		if x ~= p.X or y ~= p.Y then openBtn.Position = dim2(0, x, 0, y) end
+	end
 	do
 		local dragging, moved, start, startPos
 		track(openBtn.InputBegan:Connect(function(i) if is_press(i) then dragging, moved, start, startPos = true, false, i.Position, openBtn.Position end end))
@@ -530,8 +536,10 @@ function library:window(props)
 				dragging = false
 				if moved then
 					local a = openBtn.AbsolutePosition
-					openBtn.Position = dim2(0, a.X, 0, a.Y)
-					settings.openPos = { a.X, a.Y }
+					local s = screen.AbsoluteSize
+					local x, y = math.clamp(a.X, 0, math.max(s.X - 50, 0)), math.clamp(a.Y, 0, math.max(s.Y - 50, 0))
+					openBtn.Position = dim2(0, x, 0, y)
+					settings.openPos = { x, y }
 					save_settings()
 				else
 					win.toggle_menu()
@@ -539,17 +547,27 @@ function library:window(props)
 			end
 		end))
 	end
+	task.defer(clamp_open_button)
+	track(screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(clamp_open_button))
+	local minimized_to_button = false
 	local function sync_open_button()
 		local show = settings.openButton
 		if show == nil then show = uis.TouchEnabled end
+		if main.Visible then
+			minimized_to_button = false
+		elseif minimized_to_button or uis.TouchEnabled then
+			show = true
+		end
+		if show then clamp_open_button() end
 		openBtn.Visible = show
 	end
 	sync_open_button()
 	minBtn.Activated:Connect(function()
+		minimized_to_button = true
 		openBtn.Visible = true
 		win.toggle_menu(false)
 	end)
-	track(main:GetPropertyChangedSignal("Visible"):Connect(function() if main.Visible then sync_open_button() end end))
+	track(main:GetPropertyChangedSignal("Visible"):Connect(sync_open_button))
 
 	track(run_service.RenderStepped:Connect(function(dt)
 		if main.Visible then rimGrad.Rotation = (rimGrad.Rotation + dt * 45) % 360 end
