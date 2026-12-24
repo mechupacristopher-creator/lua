@@ -65,6 +65,9 @@ local ok, err = pcall(function()
 end)
 
 if not ok then
-	notify("Couldn't load " .. entry[1] .. ". Run it again or ask in the Discord.")
-	warn("[Eze Hub] " .. tostring(err))
+	local named, executor = pcall(identifyexecutor or getexecutorname)
+	local report = "Eze Hub | " .. entry[1] .. " | " .. (named and tostring(executor) or "unknown executor") .. " | " .. tostring(err)
+	warn(report)
+	local copied = pcall(setclipboard or toclipboard, report)
+	notify("Couldn't load " .. entry[1] .. ". " .. (copied and "The error was copied, paste it in the Discord." or "Press F9 and send a screenshot in the Discord."))
 end

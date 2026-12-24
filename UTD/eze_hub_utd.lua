@@ -15,11 +15,12 @@ local Net = RS:WaitForChild("GenericModules"):WaitForChild("Service"):WaitForChi
 local G
 do
 	local function ready(g) return type(g) == "table" and g.data and g.serverType and g.FireNetwork and g or nil end
+	local realEnv = select(2, pcall(function() return getrenv()._G ~= _G end)) == true
 	local function find(deep)
 		local ok, g = pcall(function() return ready(getrenv()._G) end)
 		if ok and g then return g end
 		if ready(_G) then return _G end
-		if not deep then return end
+		if not deep or realEnv then return end
 		ok, g = pcall(function()
 			local module = require(Net)
 			for _, f in pairs(type(module) == "table" and module or { module }) do
@@ -60,9 +61,29 @@ local cfg = {
 	dungeonHardcore = true,
 	dungeonStop = 20,
 	christmas = false,
-	christmasDiff = "Normal",
+	christmasDiff = "Easy",
 	frostvale = false,
-	antiAfk = false,
+	gameSpeed = "max",
+	hideWinter = true,
+	autoStory = false,
+	autoGuide = false,
+	autoSummon = false,
+	summonBanner = "",
+	summonAmount = 1,
+	summonKeep = 0,
+	party = false,
+	partyCode = "",
+	partySize = 2,
+	claimGifts = true,
+	claimAttendance = true,
+	claimCalendar = true,
+	claimQuests = true,
+	claimPass = true,
+	claimPresent = true,
+	claimLevels = true,
+	claimPerks = true,
+	claimGuide = true,
+	recSlot = {},
 	autoClaim = false,
 	autoAbility = true,
 	autoFish = false,
@@ -90,6 +111,8 @@ if cfg.autoCards == nil then cfg.autoCards = true end
 if cfg.autoAbility == nil then cfg.autoAbility = true end
 if cfg.autoPath == nil then cfg.autoPath = true end
 cfg.stats.wins = cfg.stats.wins or 0
+cfg.stats.seconds = cfg.stats.seconds or 0
+cfg.antiAfk = nil
 local function save() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
 local setIdentity = setthreadidentity or setidentity or set_thread_identity
@@ -313,15 +336,63 @@ local function mapKey()
 	return tag.Name == "StartTag" and key or (tostring(G.gamemode) .. "_" .. key)
 end
 
+local function slotKey()
+	local map = mapKey()
+	local n = cfg.recSlot[map] or 1
+	return n > 1 and map .. "#" .. n or map
+end
+
 local bad, noSpot = {}, {}
 local cachedSpots, cachedKey
+local function checkpointSpots(map)
+	local lanes, far, zig, longest = {}, {}, 1, 0
+	local lists = map and map:FindFirstChild("CheckpointLists")
+	for _, l in ipairs(lists and lists:GetChildren() or {}) do
+		local points, lane = {}, { spots = {}, path = {} }
+		for _, p in ipairs(l:GetChildren()) do if p:IsA("BasePart") and tonumber(p.Name) then table.insert(points, p) end end
+		table.sort(points, function(a, b) return tonumber(a.Name) < tonumber(b.Name) end)
+		for i = 1, #points - 1 do
+			local a, b = points[i].Position, points[i + 1].Position
+			local along = (b - a) * Vector3.new(1, 0, 1)
+			if along.Magnitude > 1 then
+				local side = along.Unit:Cross(Vector3.yAxis)
+				for d = 0, along.Magnitude, 2 do
+					local at = a:Lerp(b, d / along.Magnitude)
+					table.insert(lane.path, at)
+					table.insert(lane.spots, at + side * zig * 5)
+					zig = -zig
+					if d % 4 == 0 then for _, off in ipairs({ 8, -8, 11, -11 }) do table.insert(far, at + side * off) end end
+				end
+			end
+		end
+		longest = math.max(longest, #lane.spots)
+		table.insert(lanes, lane)
+	end
+	local function onEveryLane(spot)
+		for _, lane in ipairs(lanes) do
+			local close = false
+			for _, at in ipairs(lane.path) do if (at - spot).Magnitude < 14 then close = true break end end
+			if not close then return false end
+		end
+		return true
+	end
+	local shared, split = {}, {}
+	for i = 1, longest do
+		for _, lane in ipairs(lanes) do
+			local spot = lane.spots[i]
+			if spot then table.insert(onEveryLane(spot) and shared or split, spot) end
+		end
+	end
+	table.move(split, 1, #split, #shared + 1, shared)
+	return table.move(far, 1, #far, #shared + 1, shared)
+end
+
 local function pathSpots()
 	local map = workspace:FindFirstChild("Map")
 
 	local folder = map and (map:FindFirstChild("Path") or map:FindFirstChild("PathParts"))
-	if not folder then return {} end
 	local parts = {}
-	for _, p in ipairs(folder:GetChildren()) do
+	for _, p in ipairs(folder and folder:GetChildren() or {}) do
 		if p:IsA("Model") then p = p.PrimaryPart or p:FindFirstChild("Primary") end
 		if p and p:IsA("BasePart") then table.insert(parts, p) end
 	end
@@ -329,15 +400,19 @@ local function pathSpots()
 	local key = mapKey() .. (parts[1] and tostring(parts[1].Position) or "")
 	if cachedKey == key then return cachedSpots end
 
-	local tag = G.gamemode == "InfiniteTower" and itStart() or map:FindFirstChild("StartTag")
-	local base = map:FindFirstChild("DefendTag")
+	local tag = G.gamemode == "InfiniteTower" and itStart() or map and map:FindFirstChild("StartTag")
+	local base = map and map:FindFirstChild("DefendTag")
 	if not tag and base and #parts > 0 then
 		tag = parts[1]
 		for _, p in ipairs(parts) do
 			if (p.Position - base.Position).Magnitude > (tag.Position - base.Position).Magnitude then tag = p end
 		end
 	end
-	if not tag then return {} end
+	if not tag or #parts == 0 then
+		local spots = checkpointSpots(map)
+		if #spots > 0 then cachedSpots, cachedKey = spots, key end
+		return spots
+	end
 
 	local ordered, from = {}, tag.Position
 	while #parts > 0 do
@@ -493,7 +568,7 @@ end
 
 local function startRecording()
 	if not canRecord then notify("Recording", "Your executor can't record placements. Replay and Auto still work.") return end
-	recSteps, entToStep, recording, recKey = {}, {}, true, mapKey()
+	recSteps, entToStep, recording, recKey = {}, {}, true, slotKey()
 	notify("Recording", "Place your units; every step is saved")
 end
 
@@ -540,7 +615,7 @@ end
 local replay = { i = 1, ents = {}, tries = 0 }
 
 local function replayTick()
-	local steps = cfg.recordings[mapKey()]
+	local steps = cfg.recordings[slotKey()]
 	if not steps or #steps == 0 then status = "No recording for this map" return end
 	local s = steps[replay.i]
 	if not s then status = string.format("Recording finished (%d steps) ✔", #steps) return end
@@ -718,7 +793,7 @@ local function classOf(classId) return classId and gameCall(function() return G.
 local function flatDist(a, b) return ((a - b) * Vector3.new(1, 0, 1)).Magnitude end
 local function recordedPath(id, pos)
 	if cfg.mode ~= "recorded" then return end
-	local steps = cfg.recordings[mapKey()] or {}
+	local steps = cfg.recordings[slotKey()] or {}
 	local best, bestD
 	for i = 1, math.min(replay.i, #steps) do
 		local s = steps[i]
@@ -830,6 +905,148 @@ local function freeTeleporter()
 	end
 end
 
+local hold
+local function releaseHold()
+	local h = hold
+	hold = nil
+	if h and h.root.Parent then
+		h.root.AssemblyLinearVelocity = Vector3.zero
+		h.root.CFrame = CFrame.new(h.cf.Position + Vector3.new(0, 4, 0))
+	end
+end
+bind(game:GetService("RunService").Heartbeat:Connect(function()
+	if not hold then return end
+	if not hold.root.Parent then hold = nil return end
+	if os.clock() - hold.t > 3 then releaseHold() return end
+	hold.root.AssemblyLinearVelocity = Vector3.zero
+	hold.root.CFrame = hold.cf
+end))
+
+local function myRoot() return lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") end
+local function floorUnder(part)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { lp.Character }
+	params.RespectCanCollide = true
+	local hit = workspace:Raycast(part.Position + Vector3.new(0, part.Size.Y / 2 + 2, 0), Vector3.new(0, -80, 0), params)
+	return hit and hit.Position.Y
+end
+local function standOn(hrp, part)
+	hold = nil
+	local floor = floorUnder(part)
+	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+	local y = floor and floor + (hum and hum.HipHeight or 2) + hrp.Size.Y / 2 or part.Position.Y
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = CFrame.new(Vector3.new(part.Position.X, y, part.Position.Z)) * hrp.CFrame.Rotation
+end
+local function waitOnPad(hrp, part)
+	local floor = cfg.hideWinter and floorUnder(part)
+	if not floor then standOn(hrp, part) return end
+	hold = { root = hrp, t = os.clock(), cf = CFrame.new(part.Position.X, floor - 0.75, part.Position.Z) * CFrame.Angles(math.rad(90), 0, 0) }
+end
+
+local function flatNear(a, b) return ((a - b) * Vector3.new(1, 0, 1)).Magnitude < 14 end
+local function partyInfo()
+	local m = RS:FindFirstChild("Managers") and RS.Managers:FindFirstChild("PartyFinderManager")
+	return m and m:GetAttribute("isPartyReservedServer") == true, m and m:GetAttribute("partyOwnerUserId")
+end
+local function padNear(pos)
+	local lobby = workspace.Lobby
+	local dungeon, winter = lobby:FindFirstChild("DungeonLobby"), lobby:FindFirstChild("ChristmasEventLobby")
+	for _, folder in ipairs({ lobby:FindFirstChild("ClassicPartyTeleporters") or false, dungeon and dungeon:FindFirstChild("DungeonTeleporters") or false, winter and winter:FindFirstChild("EventTeleporters") or false }) do
+		for _, d in ipairs(folder and folder:GetDescendants() or {}) do
+			if d:IsA("BasePart") and (d.Name == "hitbox" or d.Name == "DungeonCollider") and flatNear(d.Position, pos) and math.abs(d.Position.Y - pos.Y) < 40 then
+				return d, winter ~= nil and d:IsDescendantOf(winter)
+			end
+		end
+	end
+end
+local lastPartyJoin, partyPad, lastPadMove = -60, nil, 0
+local function partyTick()
+	if not cfg.party or cfg.partyCode == "" then return false end
+	local reserved, owner = partyInfo()
+	if not reserved then
+		status = "Party: joining " .. cfg.partyCode
+		if os.clock() - lastPartyJoin > 30 then
+			lastPartyJoin = os.clock()
+			fire("ClientQuickJoinServer", cfg.partyCode)
+		end
+		return true
+	end
+	if owner == lp.UserId then return false end
+	local host = Players:GetPlayerByUserId(owner or 0)
+	local root, hrp = host and host.Character and host.Character:FindFirstChild("HumanoidRootPart"), myRoot()
+	local pad, winter
+	if root and hrp then pad, winter = padNear(root.Position) end
+	if not pad then
+		partyPad = nil
+		status = host and "Party: waiting for " .. host.Name .. " to pick a teleporter" or "Party: waiting for the host"
+		return true
+	end
+	status = "Party: on " .. host.Name .. "'s teleporter"
+	if hold then hold.t = os.clock() end
+	if pad ~= partyPad or (not flatNear(hrp.Position, pad.Position) and os.clock() - lastPadMove > 3) then
+		partyPad, lastPadMove = pad, os.clock()
+		if winter then waitOnPad(hrp, pad) else standOn(hrp, pad) end
+	end
+	return true
+end
+local function waitParty(pad)
+	local reserved, owner = partyInfo()
+	if not (cfg.party and reserved and owner == lp.UserId) then return end
+	local started = os.clock()
+	while alive and cfg.party and os.clock() - started < 40 do
+		local n = 0
+		for _, p in ipairs(Players:GetPlayers()) do
+			local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			if root and flatNear(root.Position, pad.Position) then n += 1 end
+		end
+		if n >= cfg.partySize then task.wait(1) return end
+		status = string.format("Party: %d/%d on the teleporter", n, cfg.partySize)
+		task.wait(0.5)
+	end
+end
+
+local function startClassic(stage, mapId, difficulty, waves)
+	local hrp, pad = myRoot(), freeTeleporter()
+	if not (hrp and pad) then return false end
+	hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0)
+	task.wait(2)
+	fire("PlayerSelectedStage", stage)
+	task.wait(0.4)
+	fire("PlayerSelectedMap", mapId)
+	task.wait(0.4)
+	fire("PlayerSelectedDifficulty", difficulty)
+	task.wait(0.4)
+	fire("PlayerSelectedWaveCount", waves)
+	task.wait(0.6)
+	waitParty(pad)
+	if hrp.Parent then hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0) end
+	fire("PlayerQuickstartTeleport")
+	return true
+end
+
+local lastStoryTry = -60
+local function storyDone() return gameCall(function() return G.data.graduatedTutorial end) == true end
+local function isStory() return G.gamemode == "Classic" and gameCall(function() return G.Item.Gamemode.Classic:IsTutorial() end) == true end
+local function nextStoryMap()
+	return gameCall(function()
+		local maps = {}
+		for _, m in G.Item.Map:GetGamemodeMaps("Classic") do table.insert(maps, m) end
+		table.sort(maps, function(a, b) return a.Index < b.Index end)
+		for _, m in ipairs(maps) do if not G.Item.Stage.Tutorial:IsMapCleared(G.data, m.Id) then return m end end
+	end)
+end
+local function storyLobbyTick()
+	local m = nextStoryMap()
+	if not m then status = "Story: every map is cleared" return end
+	status = "Story: " .. tostring(m.DisplayName)
+	if os.clock() - lastStoryTry < 30 then return end
+	lastStoryTry = os.clock()
+	if startClassic("Tutorial", m.Id, "BeginnerDifficulty", 5) then notify("Story", tostring(m.DisplayName))
+	else status = "Story: no free teleporter" end
+end
+
 local function bountyLobbyTick()
 	if claimBounty() then return end
 	local sel = selectedBounty()
@@ -851,23 +1068,8 @@ local function bountyLobbyTick()
 	status = string.format("Bounty %s: %s (Hard, 30 waves)", BOUNTY_NAMES[sel], tostring(b.mapId))
 	if os.clock() - lastBountyTry < 30 then return end
 	lastBountyTry = os.clock()
-	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-	local pad = freeTeleporter()
-	if not (hrp and pad) then status = "Bounty: no free teleporter" return end
-	hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0)
-	task.wait(2)
-	fire("PlayerSelectedStage", "Casual")
-	task.wait(0.4)
-	fire("PlayerSelectedMap", b.mapId)
-	task.wait(0.4)
-	fire("PlayerSelectedDifficulty", "HardDifficulty")
-	task.wait(0.4)
-	fire("PlayerSelectedWaveCount", 30)
-	task.wait(0.6)
-
-	if hrp.Parent then hrp.CFrame = pad.CFrame + Vector3.new(0, 3, 0) end
-	fire("PlayerQuickstartTeleport")
-	notify("Bounty " .. BOUNTY_NAMES[sel], tostring(b.mapId) .. " · Hard · 30 waves")
+	if startClassic("Casual", b.mapId, "HardDifficulty", 30) then notify("Bounty " .. BOUNTY_NAMES[sel], tostring(b.mapId) .. " · Hard · 30 waves")
+	else status = "Bounty: no free teleporter" end
 end
 
 local function dragoAutoTick()
@@ -923,6 +1125,7 @@ local function dungeonLobbyTick()
 		fire("PlayerSelectedGamemode", mode)
 		task.wait(1)
 	end
+	waitParty(pad)
 	status = "Dungeon: server mode " .. tostring(gameCall(function() return G.data.selectedMapGamemode end))
 	if hrp.Parent then hrp.CFrame = CFrame.new(pad.Position + Vector3.new(0, 3, 0)) end
 	fire("PlayerQuickstartTeleport")
@@ -930,17 +1133,6 @@ local function dungeonLobbyTick()
 end
 
 local lastChristmasTry, christmasPad = 0, 0
-local function standOn(hrp, part)
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { lp.Character }
-	params.RespectCanCollide = true
-	local hit = workspace:Raycast(part.Position + Vector3.new(0, part.Size.Y / 2 + 2, 0), Vector3.new(0, -80, 0), params)
-	local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-	local y = hit and hit.Position.Y + (hum and hum.HipHeight or 2) + hrp.Size.Y / 2 or part.Position.Y
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.CFrame = CFrame.new(Vector3.new(part.Position.X, y, part.Position.Z)) * hrp.CFrame.Rotation
-end
 local function christmasPads(kind)
 	local area = workspace.Lobby:FindFirstChild("ChristmasEventLobby")
 	local folder = area and area:FindFirstChild("EventTeleporters")
@@ -959,10 +1151,11 @@ local function christmasTick()
 	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
 	status = string.format("Christmas %s: waiting for teleport", cfg.christmasDiff)
+	if hold then hold.t = os.clock() end
 	if os.clock() - lastChristmasTry < 20 then return end
 	lastChristmasTry = os.clock()
 	christmasPad = christmasPad % #pads + 1
-	standOn(hrp, pads[christmasPad])
+	waitOnPad(hrp, pads[christmasPad])
 	notify("Christmas Map", string.format("%s teleporter %d/%d", cfg.christmasDiff, christmasPad, #pads))
 end
 
@@ -973,10 +1166,11 @@ local function frostJoinTick()
 	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
 	if not hrp then return end
 	status = "Frostvale: waiting for teleport"
+	if hold then hold.t = os.clock() end
 	if os.clock() - lastFrostTry < 45 then return end
 	lastFrostTry = os.clock()
 	frostPad = frostPad % #pads + 1
-	standOn(hrp, pads[frostPad])
+	waitOnPad(hrp, pads[frostPad])
 	notify("Frostvale", string.format("Teleporter %d/%d", frostPad, #pads))
 end
 
@@ -1352,12 +1546,13 @@ end
 local function claimTick()
 	local data = G.data
 	local function each(list, f) if list then for k in list:Pairs() do f(k, list[k]) end end end
-	local function try(f)
+	local function try(key, f)
+		if not cfg[key] then return end
 		local ok, e = pcall(f)
 		fixIdentity()
 		if not ok then getgenv().TD_LASTERR = "claim: " .. tostring(e) end
 	end
-	try(function()
+	try("claimGifts", function()
 		local gm = G.GiftManager
 		local tr = gm and gm:GetPrimaryTrack()
 		if not tr then return end
@@ -1367,7 +1562,7 @@ local function claimTick()
 			if gm:CanClaimStreak(data, tr, i) then claimOnce("streak" .. i, "Gift streak reward " .. i, "PlayerClaimGiftStreak", id, i) end
 		end
 	end)
-	try(function()
+	try("claimAttendance", function()
 		local am = G.AttendanceManager
 		local tr = am and am:GetActiveTrack()
 		if not tr then return end
@@ -1375,7 +1570,7 @@ local function claimTick()
 			if am:CanClaimTier(data, tr, i) then claimOnce("att" .. i, "Attendance reward " .. i, "PlayerClaimAttendanceTier", i) end
 		end
 	end)
-	try(function()
+	try("claimCalendar", function()
 		local cm = G.CalendarManager
 		local tr = cm and cm:GetActiveTrack()
 		if not tr then return end
@@ -1383,21 +1578,21 @@ local function claimTick()
 			if cm:CanClaimDay(data, tr, d) then claimOnce("cal" .. d, "Calendar day " .. d, "PlayerClaimCalendarReward", d) end
 		end
 	end)
-	try(function()
+	try("claimQuests", function()
 		each(data.questboardSlots, function(k, s)
 			if not s.claimed and (s.times or 0) >= (s.neededTimes or math.huge) then
 				claimOnce("qb" .. k, "Quest board quest", "PlayerClaimQuestboardSlot", tonumber(k))
 			end
 		end)
 	end)
-	try(function()
+	try("claimPass", function()
 		for _, kind in ipairs({ "daily", "weekly" }) do
 			each(data.battlepassQuests[kind], function(_, q)
 				if q.completed and not q.claimed then claimOnce("bpq" .. q.uiId, "Battle pass quest", "BPQ_Claim", kind, q.uiId) end
 			end)
 		end
 	end)
-	try(function()
+	try("claimPass", function()
 		local passes = data:GetBattlepasses()
 		for _, id in ipairs({ "ChristmasBattlepass26", "MainBattlepass" }) do
 			local bp = passes[id]
@@ -1412,7 +1607,26 @@ local function claimTick()
 			if ready then claimOnce("bp" .. id, "Battle pass rewards", "PlayerClaimAllRewards", id) end
 		end
 	end)
-	try(function()
+	try("claimLevels", function()
+		for _, range in ipairs({ { 5, 150, 5 }, { 152, 200, 2 } }) do
+			for lvl = range[1], math.min(range[2], data.level), range[3] do
+				if not data.levelRewardsClaimed[tostring(lvl)] then claimOnce("levels", "Level rewards", "PlayerClaimAllLevelRewards") return end
+			end
+		end
+	end)
+	try("claimPerks", function()
+		local day = os.date("!*t")
+		local free = data.BlackmarketDaily and data.BlackmarketDaily.PerkReroll
+		if free and free.date == string.format("%04d-%02d-%02d", day.year, day.month, day.day + 2) and (free.count or 0) >= 1 then return end
+		if os.clock() - (claimSent.perks or -600) < 600 then return end
+		claimOnce("perks", "Free perk rerolls", "PlayerBuyBlackmarketConsumable", "PerkReroll", 5)
+	end)
+	try("claimGuide", function()
+		each(data.storyQuestData.quests, function(k, q)
+			if q.hasCompleted and not q.hasClaimed then claimOnce("guide" .. k, "Guidebook quest", "PlayerClaimStoryQuest", k) end
+		end)
+	end)
+	try("claimPresent", function()
 		local present = workspace.Lobby:FindFirstChild("ChristmasPresent")
 		local box = present and present:FindFirstChild("Box")
 		local prompt = box and box:FindFirstChild("Claim")
@@ -1420,28 +1634,377 @@ local function claimTick()
 		if not (prompt and prompt.Enabled and hrp and fireproximityprompt) then return end
 		if os.clock() - (claimSent.present or -60) < 30 then return end
 		claimSent.present = os.clock()
+		local held = hold
+		hold = nil
 		local back = hrp.CFrame
 		standOn(hrp, box)
 		task.wait(0.6)
 		fireproximityprompt(prompt)
 		task.wait(1)
 		if hrp.Parent then hrp.AssemblyLinearVelocity = Vector3.zero hrp.CFrame = back end
+		if held and not hold then held.t = os.clock() hold = held end
 		notify("Claimed", "Christmas Present")
 	end)
 end
 
-local lastSpeedTry = 0
+local lastSpeedTry, speedTries = 0, 0
 local function speedTick()
-	if os.clock() - lastSpeedTry < 5 then return end
-	local want = gameCall(function() return G.Item.Gamepass.GameSpeed3x:IsOwnedBy(G.player) end) and 2 or 1.5
-	if gameCall(function() return G.root.gameSpeedMultiplier end) ~= want then
-		lastSpeedTry = os.clock()
-		fire("ClientRequestGameSpeed", tostring(want))
-	end
+	local fastest = gameCall(function() return G.Item.Gamepass.GameSpeed3x:IsOwnedBy(G.player) end) and 2 or 1.5
+	local want = tonumber(cfg.gameSpeed) or fastest
+	if (gameCall(function() return G.root.gameSpeedMultiplier end) or 1) == want then speedTries = 0 return end
+	if os.clock() - lastSpeedTry < (speedTries < 3 and 5 or 60) then return end
+	lastSpeedTry = os.clock()
+	speedTries += 1
+	fire("ClientRequestGameSpeed", tostring(want))
 end
+
+local summonNote = "Off"
+local function banners()
+	return gameCall(function()
+		local found = {}
+		for _, b in G.Item.Banner:GetSelectableBanners() do
+			if b:IsUnlocked(G.data) and not b:IsExpired(G.data) and G.data.level >= (b.MinLevel or 0) and G.data.level <= (b.MaxLevel or math.huge) and b:GetSpinCost(1) then table.insert(found, b) end
+		end
+		table.sort(found, function(a, b) return tostring(a.DisplayName) < tostring(b.DisplayName) end)
+		return found
+	end) or {}
+end
+local function currencyName(id) return gameCall(function() return G.Item.Currency[id].DisplayName end) or tostring(id) end
+local function summonTick()
+	local n = cfg.summonAmount
+	local banner
+	for _, b in ipairs(banners()) do if b.Id == cfg.summonBanner then banner = b end end
+	if not banner then summonNote = "Pick an open banner" return end
+	local price, currency = banner:GetSpinCost(n), banner:GetSpinCurrency()
+	local have = G.data:GetItemAmount(currency) or 0
+	if not price then summonNote = "This banner has no x" .. n .. " summon" return end
+	if have < price or have - price < cfg.summonKeep then summonNote = "Not enough " .. currencyName(currency) return end
+	if G.data:GetInventoryLimit() - G.data:GetInventoryCount() < n then summonNote = "Inventory full" return end
+	if banner.RequiresActivation and (G.data.bannerSpinsLeft[banner.Id] or banner.AutoActivate and banner.SpinCap or 0) < n then summonNote = "Not enough spins left on this banner" return end
+	if G.TowerShopManager.animating then return end
+	summonNote = "Summoning x" .. n
+	fire("PlayerRequestBannerPull", banner.Id, n)
+end
+
 
 local ended = false
 local lastFloor
+local guideActivity, guideLobbyTick
+do
+	local tried, lastTower = {}, -60
+	local function classOf(v) return G.Item:FromId(v.classId) end
+	local function owned(kind)
+		local found = {}
+		for id, v in G.data.objectInventory:Pairs() do
+			local c = classOf(v)
+			if c and c:Is(kind) then table.insert(found, { id = id, v = v, c = c }) end
+		end
+		return found
+	end
+	local function towers()
+		local found = owned(G.Tower)
+		for _, t in ipairs(found) do
+			t.value = t.v:GetGoldSellValue() or 0
+			t.spare = not t.v.isFavorite and not t.v:IsEquipped(G.data)
+		end
+		table.sort(found, function(a, b) return a.value < b.value end)
+		return found
+	end
+	local function canLevel(t) return t.v:GetLevel() < t.v:GetMaxTowerLevel() end
+	local function goku()
+		for _, t in ipairs(towers()) do if t.v.classId == "Goku" then return t end end
+	end
+	local function usePrompt(part, prompt)
+		local hrp = myRoot()
+		if not (hrp and part and prompt and fireproximityprompt) then return false end
+		local back = hrp.CFrame
+		hrp.CFrame = CFrame.new(part.Position + Vector3.new(0, 3, 4))
+		task.wait(0.8)
+		fireproximityprompt(prompt)
+		task.wait(1)
+		if hrp.Parent then hrp.CFrame = back end
+		return true
+	end
+	local function promptIn(root)
+		local prompt = root and root:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local part = prompt and prompt:FindFirstAncestorWhichIsA("BasePart")
+		return part, prompt
+	end
+	local function goldBanner()
+		local pick
+		for _, b in ipairs(banners()) do
+			if b:GetSpinCurrency() == "Credit" and (not pick or b.Id == "GoldAmateurBanner") then pick = b end
+		end
+		return pick
+	end
+	local function summonTen()
+		local b = goldBanner()
+		local price = b and b:GetSpinCost(10)
+		if not price or G.data:GetItemAmount("Credit") < price or G.data:GetInventoryLimit() - G.data:GetInventoryCount() < 10 then return false end
+		fire("PlayerRequestBannerPull", b.Id, 10)
+		return true
+	end
+	local function affordable(need)
+		for id, n in pairs(need.currency or {}) do if G.data:GetItemAmount(id) < n then return false end end
+		for id, n in pairs(need.materials or {}) do if G.data:GetMaterialAmount(id) < n then return false end end
+		return not need.objects
+	end
+
+	local actions = {
+		SelectStarterUnit = function() fire("ClientPickStarterUnit", 2) return true end,
+		FavoriteTower = function()
+			local all = towers()
+			if #all == 0 then return false end
+			fire("PlayerSetTowerFavorite", all[#all].id, true)
+			return true
+		end,
+		MorphTower = function()
+			local all = towers()
+			if #all == 0 then return false end
+			fire("PlayerTransformIntoUnit", all[#all].id)
+			return true
+		end,
+		CreateLoadout = function()
+			for i = 1, 5 do
+				local slot = G.data.loadouts[tostring(i)]
+				local used = false
+				if slot then for _ in slot:Pairs() do used = true break end end
+				if not used then fire("PlayerUpdateLoadout", i) return true end
+			end
+			return false
+		end,
+		OpenCrate = function()
+			local crate = owned(G.Item.Crate)[1]
+			if not crate then return false end
+			fire("PlayerOpenCrate", crate.id, 1)
+			return true
+		end,
+		SummonTower = summonTen,
+		MergeTower = function()
+			local seen = {}
+			for _, t in ipairs(towers()) do
+				local first = seen[t.v.classId]
+				if first and (first.spare and first.value <= 100 or t.spare and t.value <= 100) and first.v:GetPrestige() < 6 and t.v:GetPrestige() < 6 then
+					local keep, used = t, first
+					if not used.spare or used.value > 100 then keep, used = first, t end
+					fire("PlayerMergeTowers", keep.id, used.id)
+					return true
+				end
+				seen[t.v.classId] = first or t
+			end
+			return summonTen()
+		end,
+		RerollTower = function()
+			for _, t in ipairs(towers()) do
+				if t.spare and G.data:GetItemAmount("RerollToken") >= t.v:GetRerollCost() then
+					gameCall(function() G.Invoke("PlayerRerollTower", t.id) end)
+					return true
+				end
+			end
+			return false
+		end,
+		SacrificeTower = function()
+			for _, t in ipairs(towers()) do
+				if t.spare and t.value <= 100 and not t.v.broken then fire("PlayerSacrificeTower", t.id) return true end
+			end
+			return false
+		end,
+		ClaimLevelRewards = function() fire("PlayerClaimAllLevelRewards") return true end,
+		OpenLeaderboardRewards = function() return usePrompt(promptIn(workspace.Lobby.Leaderboards.InfiniteTower)) end,
+		PurchaseElementalDust = function()
+			if G.data:GetMaterialAmount("ElementalOrb") < 2 then return false end
+			fire("PlayerConvertElementalDust")
+			return true
+		end,
+		CraftLuckPotion = function()
+			local potion = G.Item.Currency.BannerLuckPotion
+			if not affordable(potion.CraftingRequirements) or G.data:GetItemAmount("ElementalDust") < potion.DustCost then return false end
+			fire("PlayerBrewPotion", "BannerLuckPotion")
+			return true
+		end,
+		CraftArtifact = function()
+			for id, c in pairs(G.Item.Artifact) do
+				local need = type(c) == "table" and type(id) == "string" and rawget(c, "CraftingRequirements")
+				if need and not (need.materials and (need.materials.SenzuBeans or need.materials.Capsules))
+					and not (c.RequiresRecipe and not G.data.recipesLearnt[c.Id]) and affordable(need) then
+					fire("PlayerCraftArtifact", c.Id, 2)
+					return true
+				end
+			end
+			return false
+		end,
+		RefineArtifact = function()
+			for _, a in ipairs(owned(G.Item.Artifact)) do
+				if not a.v.isFavorite and G.data:GetItemAmount("PerkReroll") >= 1 then fire("PlayerRerollArtifact", a.id) return true end
+			end
+			return false
+		end,
+		VisitDungeonStore = function() return usePrompt(promptIn(workspace.Lobby.DungeonLobby.DungeonStoreNPC)) end,
+		ExchangeMaterials = function()
+			local best, most
+			for id, n in G.data.materialInventory:Pairs() do
+				local m = G.Item.Collectables.Materials[id]
+				if m and m.CanExchange and id ~= "SenzuBeans" and id ~= "Capsules" and id ~= "ElementalOrb" and n > (most or 0) then best, most = id, n end
+			end
+			if not best then return false end
+			fire("PlayerExchangeMaterials", { [best] = 1 })
+			return true
+		end,
+		ClaimDungeonPoolReward = function() fire("PlayerClaimDungeonReward") return true end,
+		UnlockTraining = function()
+			if G.data:GetItemAmount("Credit") < 100000 then return false end
+			fire("PlayerUnlockTowerTraining")
+			return true
+		end,
+		AssignTrainingTower = function()
+			local all = towers()
+			for i = #all, 1, -1 do if canLevel(all[i]) then fire("PlayerSelectTrainingTower", all[i].id) return true end end
+			return false
+		end,
+		UseEXPTome = function()
+			local target = goku()
+			if not (target and canLevel(target)) then
+				for _, t in ipairs(towers()) do if canLevel(t) then target = t end end
+			end
+			if not (target and canLevel(target)) then return false end
+			for _, id in ipairs({ "EXPTome", "EXPTome2", "EXPTome3" }) do
+				if G.data:GetItemAmount(id) >= 1 then fire("PlayerUseEXPTome", target.id, 1, id) return true end
+			end
+			return false
+		end,
+		EvolveGoku = function()
+			local g = goku()
+			if not g then return false end
+			if g.v:CanEvolve(G.data, "GokuEvolution1", false) then fire("PlayerEvolveUnit", g.id, "GokuEvolution1", false) return true end
+			for id, n in pairs({ SenzuBeans = 250, Capsules = 150 }) do
+				local m = G.Item.Collectables.Materials[id]
+				if G.data:GetMaterialAmount(id) < n and G.data:GetItemAmount("DungeonToken") >= m:GetMaterialCost() * m:GetSellAmount() then
+					fire("PlayerPurchaseDungeonItem", id, "Material")
+					return true
+				end
+			end
+			return false
+		end,
+	}
+	for quest, item in pairs({ BuySenzuBeans = "SenzuBeans", BuyCapsules = "Capsules" }) do
+		actions[quest] = function()
+			local m = G.Item.Collectables.Materials[item]
+			if G.data:GetItemAmount("DungeonToken") < m:GetMaterialCost() * m:GetSellAmount() then return false end
+			fire("PlayerPurchaseDungeonItem", item, "Material")
+			return true
+		end
+	end
+	local activities = {
+		DefeatMap1 = "kame", DefeatMapStory = "story", KillsStory = "story", ReachLevel = "level",
+		CatchFish = "fish", CollectUniqueFish = "fish", ObtainElementalOrb = "fish", PurchaseElementalDust = "fish",
+		BeatInfinityCastle = "tower", KillsInfiniteTower = "tower",
+		DefeatFloor1 = "dungeon", ClaimDungeonPoolReward = "dungeon", BuySenzuBeans = "dungeon", BuyCapsules = "dungeon", EvolveGoku = "dungeon",
+	}
+
+	local function openQuests()
+		local store = G.data.storyQuestData
+		local quests = require(RS.Managers.BeginnerQuestsManager.Quests).phases
+		local open = {}
+		if store.quests["10_3"] and store.quests["10_3"].hasCompleted then return open, true end
+		for phase = 1, 10 do
+			if phase == 1 or store.unlockedPhases[tostring(phase)] then
+				for i, q in ipairs(quests[phase].quests) do
+					local mine = store.quests[phase .. "_" .. i]
+					if not (mine and mine.hasCompleted) then table.insert(open, { phase = phase, q = q }) end
+				end
+			end
+		end
+		return open, false
+	end
+	local function outOfFish()
+		local limit = gameCall(function() return G.Item.Gamepass.MoreFishing:IsOwnedBy(G.player) end) and 200 or 100
+		return (gameCall(function() return G.data.recentFishCaught end) or 0) >= limit
+	end
+
+	guideActivity = function()
+		if not cfg.autoGuide then return end
+		return gameCall(function()
+			local want = {}
+			for _, o in ipairs((openQuests())) do
+				local a = activities[o.q.id]
+				if a and not want[a] then want[a] = o end
+			end
+			for _, a in ipairs({ "fish", "kame", "story", "tower", "dungeon", "level" }) do
+				local usable = want[a] and not (a == "fish" and outOfFish()) and not (a == "dungeon" and G.data.level < 70)
+				if usable then return a end
+			end
+			return "level"
+		end)
+	end
+
+	local function equipBest()
+		if G.data:IsHotbarFull() then return end
+		local used, all = {}, towers()
+		for _, t in ipairs(all) do if t.v:IsEquipped(G.data) then used[t.v.classId] = true end end
+		for i = #all, 1, -1 do
+			if not used[all[i].v.classId] then fire("PlayerEquipTower", all[i].id) task.wait(0.4) return end
+		end
+	end
+
+	guideLobbyTick = function()
+		local ok, open, done = pcall(openQuests)
+		if not ok then status = "Guidebook: reading quests" return true end
+		if done then status = "Guidebook: Goku evolved, all done" return false end
+		pcall(equipBest)
+		for k, q in G.data.storyQuestData.quests:Pairs() do
+			if q.hasCompleted and not q.hasClaimed and os.clock() - (tried[k] or -60) > 10 then
+				tried[k] = os.clock()
+				fire("PlayerClaimStoryQuest", k)
+				task.wait(0.6)
+				status = "Guidebook: claiming"
+				return true
+			end
+		end
+		for _, o in ipairs(open) do
+			local id = o.q.id
+			local action = actions[id] or id:match("^QuickTeleport") and function() fire("PlayerUsedQuickTeleport", (id:gsub("^QuickTeleport", ""))) return true end
+			if action and (o.phase < 8 or G.data.level >= 70) and os.clock() - (tried[id] or -60) > 25 then
+				tried[id] = os.clock()
+				status = "Guidebook " .. o.phase .. ": " .. o.q.desc
+				local worked, sent = pcall(action)
+				if not worked then getgenv().TD_LASTERR = "guide " .. id .. ": " .. tostring(sent) end
+				if worked and sent then task.wait(2) return true end
+			end
+		end
+		local activity = guideActivity()
+		if activity == "fish" then
+			status = "Guidebook: fishing"
+		elseif activity == "tower" then
+			status = "Guidebook: entering the Tower"
+			if os.clock() - lastTower > 30 then
+				lastTower = os.clock()
+				usePrompt(promptIn(workspace.Lobby.InfiniteTowerTeleporter))
+			end
+		elseif activity == "dungeon" then
+			dungeonLobbyTick()
+		elseif not storyDone() and not (activity == "kame" and gameCall(function() return G.Item.Stage.Tutorial:IsMapCleared(G.data, "KameIsland") end)) then
+			storyLobbyTick()
+		elseif activity == "level" and G.data.level >= 70 then
+			dungeonLobbyTick()
+		else
+			status = "Guidebook: playing Kame Island"
+			if os.clock() - lastStoryTry > 30 then
+				lastStoryTry = os.clock()
+				startClassic("Casual", "KameIsland", "NormalDifficulty", 10)
+			end
+		end
+		return true
+	end
+end
+
+local lastUpgradeSetting = -60
+local function autoUpgradeTick()
+	if cfg.mode ~= "auto" or not cfg.autoPlace or os.clock() - lastUpgradeSetting < 30 then return end
+	if gameCall(function() return G.data.settings.toggleAutoUpgrade end) == true then return end
+	lastUpgradeSetting = os.clock()
+	fire("PlayerSetSetting", "toggleAutoUpgrade", true)
+end
+
 local END_VOTES = { replay = "PlayerVoteReplay", next = "PlayerVoteNext", lobby = "PlayerVoteReturn" }
 local END_NAMES = { replay = "Replay", next = "Next", none = "nothing", lobby = "return to lobby" }
 local endVoteAt, endStart, gameoverVotes = 0, 0, nil
@@ -1469,11 +2032,15 @@ end
 local function step()
 	if not cfg.enabled then status = "Paused" return end
 	if G.gamemode == "ChristmasRun" then
+		speedTick()
 		if cfg.frostvale then frostTick() else status = "Frostvale: turn on Auto Frostvale in Christmas" end
 		return
 	end
 	if not inMatch() then
-		if cfg.autoBounty then bountyLobbyTick()
+		if partyTick() then return
+		elseif cfg.autoGuide and guideLobbyTick() then return
+		elseif cfg.autoStory and not storyDone() then storyLobbyTick()
+		elseif cfg.autoBounty then bountyLobbyTick()
 		elseif claimBounty() then return
 		elseif cfg.autoDungeon then dungeonLobbyTick()
 		elseif cfg.christmas then christmasTick()
@@ -1481,9 +2048,10 @@ local function step()
 		else status = "In lobby: join a match" end
 		return
 	end
-	if G.gamemode == "InfiniteTower" and not cfg.infTower then status = "Infinite Tower: enable it in Main" return end
+	if G.gamemode == "InfiniteTower" and not cfg.infTower and guideActivity() ~= "tower" and not G.gameover then status = "Infinite Tower: enable it in Main" return end
 	if G.gamemode ~= "Battlemode" then speedTick() end
 	dragoAutoTick()
+	autoUpgradeTick()
 
 	local floor = gameCall(function() return G.root.currentFloor end)
 	if floor ~= lastFloor then
@@ -1494,16 +2062,32 @@ local function step()
 		lastFloor = floor
 	end
 
-	if recording and mapKey() ~= recKey then stopRecording() end
+	if recording and slotKey() ~= recKey then stopRecording() end
 	recordPaths()
 	if isGameOver() then
 		stopRecording()
 
 		local action = (bountyActive() or onBountyMap()) and "lobby" or cfg.endAction
 
+		if cfg.autoStory and isStory() then
+			local won = gameCall(function() return G.root.roundStats.health > 0 end)
+			action = not won and "replay" or gameCall(function() return G.Item.Gamemode.Classic:GetNextTutorialMap() end) and "next" or "lobby"
+		end
 		if cfg.autoDungeon and G.isDungeon then
 			local won = gameCall(function() return G.root.roundStats.health > 0 end)
 			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "replay" or "lobby"
+		end
+
+		local want = guideActivity()
+		if want and G.gamemode ~= "Battlemode" and not cfg.autoDungeon then
+			local won = gameCall(function() return G.root.roundStats.health > 0 end)
+			local playing = G.isDungeon and "dungeon" or G.gamemode == "InfiniteTower" and "tower" or "story"
+			if want == "level" then want = playing end
+			if want ~= playing then action = "lobby"
+			elseif playing == "dungeon" then action = won and (dungeonFloor() or 0) < cfg.dungeonStop and "replay" or "lobby"
+			elseif playing == "tower" then action = "replay"
+			elseif not isStory() then action = "replay" end
+			if isStory() then action = want ~= playing and "lobby" or not won and "replay" or gameCall(function() return G.Item.Gamemode.Classic:GetNextTutorialMap() end) and "next" or "lobby" end
 		end
 
 		local roundOver = gameCall(function() return G.mainGui.MainFrames.RoundOver end)
@@ -1535,7 +2119,7 @@ local function step()
 	end
 
 	local recordUnknown = cfg.unknownMap == "record" and not bountyActive()
-	if cfg.mode == "recorded" and recordUnknown and canRecord and not recording and not cfg.recordings[mapKey()]
+	if cfg.mode == "recorded" and recordUnknown and canRecord and not recording and not cfg.recordings[slotKey()]
 		and (not gameStarted() or wave() <= 1) then
 		startRecording()
 	end
@@ -1549,14 +2133,15 @@ local function step()
 	pathTick()
 	if recording then
 		status = string.format("⏺ Recording… %d steps", #recSteps)
-	elseif cfg.mode == "recorded" and cfg.recordings[mapKey()] then
-		local rec = cfg.recordings[mapKey()]
+	elseif cfg.mode == "recorded" and cfg.recordings[slotKey()] then
+		local rec = cfg.recordings[slotKey()]
 		replayTick()
 		if replay.i > #rec then dragonTick() end
 	elseif cfg.mode == "recorded" and recordUnknown then
 		status = "Map not recorded: will record next match"
 	elseif not (cfg.autoPlace and placeTick()) then
-		status = "Everything placed ✔"
+		local placed = next(myTowers()) or #myPhantoms() > 0
+		status = placed and "Everything placed ✔" or not cfg.autoPlace and "Auto place is off (Units)" or #pathSpots() == 0 and "Auto can't read this map: record it" or "No unit could be placed: check Units"
 		dragonTick()
 	end
 end
@@ -1611,7 +2196,7 @@ local function startUi()
 	local screen = guiParent:FindFirstChild("MonolithUI")
 
 	local function addTab(name, _, order)
-		local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Christmas = "lucide:gift", Settings = "lucide:settings" }
+		local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Christmas = "lucide:gift", Summon = "lucide:sparkles", Party = "lucide:handshake", Settings = "lucide:settings" }
 		return { tab = window:Tab({ name = name, icon = icons[name] or "lucide:folder", wide = true }), wrappers = {} }
 	end
 	local function clearPage(page)
@@ -1721,6 +2306,11 @@ local function startUi()
 			{ { "auto", "🤖  Auto" }, { "record", "⏺  Record it myself" } })
 		segmented(card, "When the match ends", nil, "endAction", { { "replay", "🔁  Replay" }, { "next", "⏭  Next" }, { "none", "✋  Nothing" } })
 		toggle(card, "Auto Start Match", "Votes to start the match automatically", "autoStart")
+		segmented(card, "Game speed", "Fastest is 2x with the game's speed gamepass and 1.5x without it. Also works in winter modes.", "gameSpeed",
+			{ { "max", "⏩  Fastest" }, { "1.5", "1.5x" }, { "1", "1x" } })
+		toggle(card, "Auto Story", "New accounts: clears every story map in order, then goes on", "autoStory")
+		toggle(card, "Auto Guidebook", "New accounts: does the guidebook quests, chapter by chapter, until Goku evolves", "autoGuide")
+		hint(card, "Auto Guidebook spends gold, tokens and rubies on what each quest asks, and merges or sacrifices only cheap units that aren't favorites or equipped. Use Auto mode with it.")
 		toggle(card, "Auto Bounty", "Takes the hardest bounty, plays its map on Hard 30 waves, returns and claims it", "autoBounty")
 		toggle(card, "Infinite Tower", "Also play Infinite Tower: reads each floor's spawn and places from the start", "infTower")
 		toggle(card, "Auto fish (lobby)", "Perfect catch every 5 s until the daily limit", "autoFish")
@@ -1788,6 +2378,8 @@ local function startUi()
 
 	local function recName(key, index)
 		if cfg.recNames[key] and cfg.recNames[key] ~= "" then return cfg.recNames[key] end
+		local base, n = key:match("^(.+)#(%d+)$")
+		if base then return (cfg.recNames[base] or base:match("^DungeonMap%d+$") and "Dungeon map " .. base:match("%d+") or base:match("^(%a+)_") or "Classic") .. " · v" .. n end
 		if key:match("^DungeonMap%d+$") then return "Dungeon map " .. key:match("%d+") end
 		return (key:match("^(%a+)_") or "Classic") .. " #" .. tostring(index or "")
 	end
@@ -1801,9 +2393,18 @@ local function startUi()
 		recBtn, setRecColor = button(card, "⏺  Record", "primary", function()
 			if recording then stopRecording() else startRecording() end
 		end)
+		button(card, "+  Another recording for this map", "normal", function()
+			local map = mapKey()
+			if recording or map == "none" then notify("Recording", recording and "Stop recording first" or "Join a match first") return end
+			local n = 1
+			while cfg.recordings[n > 1 and map .. "#" .. n or map] do n += 1 end
+			cfg.recSlot[map], editKey = n, nil
+			save()
+			notify("Recording", "Empty recording " .. n .. " picked: press Record")
+		end)
 
 		local savedCard = section(recPage, "Saved recordings", 2)
-		hint(savedCard, "Click a name to rename it. Each map uses its own recording automatically.")
+		hint(savedCard, "Click a name to rename it. A map can have several: press Use to pick which one plays.")
 		savedList = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, savedCard)
 		list(savedList, 4)
 
@@ -1846,7 +2447,7 @@ local function startUi()
 		local keys = {}
 		for k, v in pairs(cfg.recordings) do table.insert(keys, k) end
 		table.sort(keys)
-		local here = mapKey()
+		local here = slotKey()
 		local sig = here .. "|" .. tostring(editKey) .. "|" .. editVersion
 		for _, k in ipairs(keys) do sig ..= k .. #cfg.recordings[k] .. tostring(cfg.recNames[k]) end
 		if sig == savedSig then return end
@@ -1862,13 +2463,13 @@ local function startUi()
 			round(row, 8)
 			local st = outline(row, isEditing and C.accent or C.line)
 			st.Transparency = isEditing and 0.3 or 0
-			local nameBox = new("TextBox", { Size = UDim2.new(1, -110, 0, 18), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Text = recName(key, i), PlaceholderText = "Name", ClearTextOnFocus = false, Font = BOLD, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
+			local nameBox = new("TextBox", { Size = UDim2.new(1, -160, 0, 18), Position = UDim2.fromOffset(10, 3), BackgroundTransparency = 1, Text = recName(key, i), PlaceholderText = "Name", ClearTextOnFocus = false, Font = BOLD, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, row)
 			bind(nameBox.FocusLost:Connect(function()
 				cfg.recNames[key] = nameBox.Text
 				edited()
 				notify("Recording renamed", nameBox.Text)
 			end))
-			text(row, { Size = UDim2.new(1, -110, 0, 14), Position = UDim2.fromOffset(10, 21), RichText = true, TextSize = 11, TextColor3 = C.sub,
+			text(row, { Size = UDim2.new(1, -160, 0, 14), Position = UDim2.fromOffset(10, 21), RichText = true, TextSize = 11, TextColor3 = C.sub,
 				Text = string.format("%d steps%s", #cfg.recordings[key], isHere and "  ·  <font color='#FFFFFF'><b>this map</b></font>" or "") })
 			local del = smallButton(row, "🗑", C.card, -30, function() end)
 			local armed = false
@@ -1881,12 +2482,30 @@ local function startUi()
 				end
 				cfg.recordings[key], cfg.recNames[key] = nil, nil
 				if editKey == key then editKey = nil end
+				local map = key:gsub("#%d+$", "")
+				local n = cfg.recSlot[map] or 1
+				if (n > 1 and map .. "#" .. n or map) == key then
+					cfg.recSlot[map] = nil
+					for other in pairs(cfg.recordings) do
+						if other:gsub("#%d+$", "") == map then cfg.recSlot[map] = tonumber(other:match("#(%d+)$")) or 1 end
+					end
+				end
 				edited()
 				notify("Recording deleted", recName(key, i))
 			end))
 			local editBtn = new("TextButton", { Size = UDim2.fromOffset(60, 20), Position = UDim2.new(1, -96, 0.5, -10), BackgroundColor3 = isEditing and C.accent or C.card, Text = isEditing and "Editing" or "Edit", Font = BOLD, TextSize = 11, TextColor3 = C.text, AutoButtonColor = false }, row)
 			round(editBtn, 5)
 			bind(editBtn.Activated:Connect(function() editKey = key edited() end))
+			local map, n = key:gsub("#%d+$", ""), tonumber(key:match("#(%d+)$")) or 1
+			if (cfg.recSlot[map] or 1) ~= n then
+				local use = smallButton(row, "Use", C.accent, -144, function()
+					if recording or (inMatch() and gameStarted() and map == mapKey() and cfg.mode == "recorded") then notify("Recording", "Finish this match first") return end
+					cfg.recSlot[map], editKey = n, nil
+					edited()
+					notify("Recording", "Now using " .. recName(key, i))
+				end)
+				use.Size = UDim2.fromOffset(42, 20)
+			end
 		end
 	end
 
@@ -1942,7 +2561,7 @@ local function startUi()
 		askStep = { t = "place", slot = slotOf(id), id = id, pos = { pos.X, pos.Y, pos.Z }, rot = rot or 0 }
 		table.insert(steps, at, askStep)
 		for j, st in ipairs(steps) do if j ~= at and st.ref and st.ref >= at then st.ref += 1 end end
-		if ins.key == mapKey() then
+		if ins.key == slotKey() then
 
 			local ents = {}
 			for k, v in pairs(replay.ents) do ents[k >= at and k + 1 or k] = v end
@@ -1960,7 +2579,7 @@ local function startUi()
 
 	local stepsSig
 	local function renderSteps()
-		local key = editKey or mapKey()
+		local key = editKey or slotKey()
 		local live = recording and key == recKey
 		local steps = live and recSteps or cfg.recordings[key]
 		local picked = 0
@@ -1974,7 +2593,7 @@ local function startUi()
 			text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "No steps", TextSize = 11, TextColor3 = C.mute })
 			return
 		end
-		local canInsert = not live and inMatch() and key == mapKey()
+		local canInsert = not live and inMatch() and key == slotKey()
 		for i, s in ipairs(steps) do
 			if i > 60 then
 				text(stepsList, { Size = UDim2.new(1, 0, 0, 16), Text = "… and " .. (#steps - 60) .. " more", TextSize = 11, TextColor3 = C.mute })
@@ -1984,7 +2603,7 @@ local function startUi()
 			local t = place and stepTower(s)
 			local what = place and string.format("Slot %s · %s%s", tostring(s.slot or "?"), t and unitName(t) or "empty", s.path and " · P" .. s.path or "")
 				or s.t == "sell" and ("Sell the one from step " .. tostring(s.ref)) or s.t
-			local active = cfg.mode == "recorded" and not live and key == mapKey() and i == replay.i
+			local active = cfg.mode == "recorded" and not live and key == slotKey() and i == replay.i
 			local row = new("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundColor3 = active and C.hover or C.bg, BackgroundTransparency = active and 0 or 1 }, stepsList)
 			round(row, 5)
 			text(row, { Size = UDim2.new(1, live and -10 or -172, 1, 0), Position = UDim2.fromOffset(6, 0), Text = string.format("%s%d.  %s", active and "▶  " or "", i, what), TextSize = 11, TextColor3 = active and C.accent2 or C.sub, Font = active and BOLD or FONT, TextTruncate = Enum.TextTruncate.AtEnd })
@@ -2038,18 +2657,89 @@ local function startUi()
 	do
 		local farm = section(christmasPage, "Christmas Map", 1)
 		toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
-		segmented(farm, "Difficulty", nil, "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
+		segmented(farm, "Difficulty", "Easy is recommended: it gives the same event currency as the others and is faster to win", "christmasDiff", { { "Easy", "❄  Easy ★" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
 		hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
+		toggle(farm, "Hide under the teleporter", "Waits below the floor so players can't see you (winter)", "hideWinter")
 		local frost = section(christmasPage, "Frostvale", 2)
 		toggle(frost, "Auto Frostvale", "Joins Christmas Expedition and plays it for you", "frostvale")
 		hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. The game sends you back to the lobby when the run ends, then it joins again.")
 		local claim = section(christmasPage, "Auto claim", 3)
-		toggle(claim, "Auto claim everything", "Claims every event reward when it is ready", "autoClaim")
-		hint(claim, "In the lobby, every 15 seconds: daily gift and streak rewards, attendance (playtime) rewards, calendar days, quest board quests, battle pass quests and levels, and the daily Christmas Present.")
+		toggle(claim, "Auto claim", "Claims everything ticked below when it is ready", "autoClaim")
+		for _, c in ipairs({ { "claimGifts", "Daily gift and streak" }, { "claimAttendance", "Attendance (playtime)" }, { "claimCalendar", "Calendar days" }, { "claimQuests", "Quest board" },
+			{ "claimPass", "Battle pass quests and levels" }, { "claimPresent", "Daily Christmas Present" }, { "claimLevels", "Level rewards" }, { "claimPerks", "Free daily perk rerolls (shop)" }, { "claimGuide", "Guidebook quests" } }) do
+			toggle(claim, c[2], nil, c[1])
+		end
+		hint(claim, "Checked in the lobby every 15 seconds.")
 		local info = section(christmasPage, "Event", 4)
 		snowL = infoRow(info, "Snowflakes")
 		attendL = infoRow(info, "Playtime today")
 		streakL = infoRow(info, "Gift streak")
+	end
+
+	local summonL
+	do
+		local page = addTab("Summon", "✦", 5)
+		local function build()
+			clearPage(page)
+			local card = section(page, "Auto summon", 1)
+			toggle(card, "Auto summon", "Spends your currency on the banner you pick", "autoSummon")
+			segmented(card, "Summons at a time", nil, "summonAmount", { { 1, "x1" }, { 10, "x10" } })
+			summonL = infoRow(card, "Status")
+			local api = page.tab:Section({ name = "Always keep", side = "left" })
+			api.elements.LayoutOrder = 2
+			table.insert(page.wrappers, api.elements)
+			api:Textbox({ name = "Currency to keep", placeholder = "Amount to never spend", default = tostring(cfg.summonKeep), NoSave = true, Callback = function(v)
+				cfg.summonKeep = math.max(0, tonumber((v:gsub("[^%d]", ""))) or 0)
+				save()
+				notify("Auto summon", "Always keeps " .. cfg.summonKeep)
+			end })
+			local options = section(page, "Open banners", 3)
+			for _, b in ipairs(banners()) do
+				local picked = cfg.summonBanner == b.Id
+				button(options, string.format("%s  ·  %s %s", tostring(b.DisplayName), tostring(b:GetSpinCost(1)), currencyName(b:GetSpinCurrency())), picked and "primary" or "normal", function()
+					cfg.summonBanner = b.Id
+					save()
+					build()
+				end)
+			end
+			button(options, "↻  Reload banners", "normal", build)
+		end
+		build()
+	end
+
+	local partyL
+	do
+		local page = addTab("Party", "⚑", 6)
+		local card = section(page, "Party sync", 1)
+		toggle(card, "Party sync", "Friends or alts share a lobby and join the same matches", "party")
+		partyL = infoRow(card, "Role")
+		hint(card, "Main account: press Create party code and send it to the others. Everyone pastes that code below and turns on Party sync with the same farm settings. The main account picks the teleporter and the others follow. Dungeon floors must be unlocked on every account.")
+		local api = page.tab:Section({ name = "Code", side = "left" })
+		api.elements.LayoutOrder = 2
+		local box = api:Textbox({ name = "Party code", placeholder = "Party code", default = cfg.partyCode, NoSave = true, Callback = function(v)
+			cfg.partyCode = v:gsub("%s", "")
+			save()
+		end })
+		api:Slider({ name = "Accounts in the party", min = 2, max = 6, default = cfg.partySize, decimals = 0, NoSave = true, Callback = function(v)
+			cfg.partySize = math.floor(v) save()
+		end })
+		button(api.elements, "Create party code", "primary", function()
+			if G.serverType ~= "Lobby" then notify("Party", "Go to the lobby first") return end
+			local before = gameCall(function() return G.data.lastSavedServer end)
+			fire("ClientReserveLobby")
+			notify("Party", "Creating the code")
+			for _ = 1, 20 do
+				task.wait(0.5)
+				local code = gameCall(function() return G.data.lastSavedServer end)
+				if code and code ~= "" and code ~= before then
+					box:set(code)
+					local copied = pcall(setclipboard or toclipboard, code)
+					notify("Party code " .. code, copied and "Copied" or "")
+					return
+				end
+			end
+			notify("Party", "The game didn't give a code, wait 30 seconds and try again")
+		end)
 	end
 
 	local cardsPage = addTab("Cards", "🃏", 5)
@@ -2098,20 +2788,26 @@ local function startUi()
 	end
 
 	local settingsPage = addTab("Settings", "⚙", 7)
-	local runtimeL, matchesL
+	local runtimeL, matchesL, lifetimeL
 	do
 		local card = section(settingsPage, "Session", 1)
-		runtimeL = infoRow(card, "Uptime")
+		runtimeL = infoRow(card, "This server")
+		lifetimeL = infoRow(card, "Total time used")
 		matchesL = infoRow(card, "Wins / matches")
-		toggle(card, "Anti AFK", "Stops Roblox from kicking you after 20 idle minutes", "antiAfk")
 		button(card, "Reset stats", "normal", function()
-			cfg.stats = { matches = 0, wins = 0 }
+			cfg.stats = { matches = 0, wins = 0, seconds = 0 }
 			save()
 			notify("Stats reset", "")
 		end)
-		local ui = section(settingsPage, "Interface", 2)
+		local discord = section(settingsPage, "Discord", 2)
+		hint(discord, "Help, updates and suggestions: " .. Library.discord:gsub("https://", ""))
+		button(discord, "Copy Discord link", "primary", function()
+			local copied = pcall(setclipboard or toclipboard, Library.discord)
+			notify(copied and "Discord link copied" or "Your executor can't copy", copied and "" or Library.discord)
+		end)
+		local ui = section(settingsPage, "Interface", 3)
 		hint(ui, "UI size, colors, blur and the toggle key are in the UI Settings tab. On phones the window fits the screen by itself, and the EH button opens or hides it.")
-		local card2 = section(settingsPage, "Script", 3)
+		local card2 = section(settingsPage, "Script", 4)
 		hint(card2, "RightControl shows/hides the window (change it in UI Settings). If Replay/Next teleports you, the macro reloads by itself.")
 		button(card2, "Unload macro", "danger", function() getgenv().TD_UNLOAD() end)
 	end
@@ -2140,7 +2836,7 @@ local function startUi()
 			r.capL.Text = string.format("%d / %d", countPlaced(id), math.min(r.u.cap, r.limit))
 		end
 
-		local rec = cfg.recordings[mapKey()]
+		local rec = cfg.recordings[slotKey()]
 		recState.Text = recording and "● Recording" or (cfg.mode == "recorded" and "Replaying" or "Stopped")
 		recState.TextColor3 = recording and C.red or C.text
 		recMap.Text = tostring(G.gamemode or "—")
@@ -2152,6 +2848,11 @@ local function startUi()
 
 		local t = math.floor(os.clock() - startTime)
 		runtimeL.Text = string.format("%d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
+		local total = math.floor(cfg.stats.seconds)
+		lifetimeL.Text = string.format("%dd %dh %dm", total // 86400, total // 3600 % 24, total // 60 % 60)
+		summonL.Text = cfg.autoSummon and (G.serverType == "Lobby" and summonNote or "Waits for the lobby") or "Off"
+		local inParty, partyOwner = partyInfo()
+		partyL.Text = not cfg.party and "Off" or not inParty and "Not in the party lobby" or partyOwner == lp.UserId and "Main account" or "Following"
 		matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
 		dungeonFloorL.Text = string.format("%s / reset after %d", tostring(G.isDungeon and dungeonFloor() or floorIndex(gameCall(function() return G.data.selectedFloorId end)) or "—"), cfg.dungeonStop)
 		dungeonPoolL.Text = tostring(gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) or 0)
@@ -2161,7 +2862,6 @@ local function startUi()
 	end
 
 	bind(lp.Idled:Connect(function()
-		if not cfg.antiAfk then return end
 		pcall(function()
 			local vu = game:GetService("VirtualUser")
 			vu:CaptureController()
@@ -2171,6 +2871,8 @@ local function startUi()
 
 	getgenv().TD_UNLOAD = function()
 		alive = false
+		releaseHold()
+		save()
 		for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 		pcall(function() Library:Unload() end)
 		getgenv().TD_UNLOAD = nil
@@ -2200,7 +2902,7 @@ local function startUi()
 	task.spawn(function()
 		local warnedFull = false
 		while alive do
-			if cfg.autoFish and G.serverType == "Lobby" then
+			if G.serverType == "Lobby" and (cfg.autoFish or guideActivity() == "fish") then
 				local caught = gameCall(function() return G.data.recentFishCaught end) or 0
 				local limit = gameCall(function() return G.Item.Gamepass.MoreFishing:IsOwnedBy(G.player) end) and 200 or 100
 				if caught < limit then
@@ -2219,6 +2921,29 @@ local function startUi()
 		while alive do
 			if cfg.autoClaim and G.serverType == "Lobby" then claimTick() end
 			task.wait(15)
+		end
+	end)
+
+	task.spawn(function()
+		local last, saved = os.clock(), os.clock()
+		while alive do
+			task.wait(1)
+			local now = os.clock()
+			cfg.stats.seconds += now - last
+			last = now
+			if now - saved > 30 then saved = now save() end
+		end
+	end)
+	bind(lp.OnTeleport:Connect(function(state) if state == Enum.TeleportState.Started then save() end end))
+
+	task.spawn(function()
+		while alive do
+			if cfg.autoSummon and cfg.enabled and G.serverType == "Lobby" then
+				local ok, e = pcall(summonTick)
+				fixIdentity()
+				if not ok then getgenv().TD_LASTERR = "summon: " .. tostring(e) end
+			end
+			task.wait(3)
 		end
 	end)
 
