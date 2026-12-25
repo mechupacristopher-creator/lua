@@ -61,8 +61,10 @@ local cfg = {
 	dungeonHardcore = true,
 	dungeonStop = 20,
 	christmas = false,
-	christmasDiff = "Easy",
+	christmasDiff = "Hard",
 	frostvale = false,
+	frostReplay = false,
+	autoRejoin = false,
 	gameSpeed = "max",
 	hideWinter = true,
 	autoStory = false,
@@ -1176,7 +1178,7 @@ end
 
 local frostTick
 do
-	local FC, A, state, conn, loadedMap, votedStart, waitingAt, waitSig, runOver, lastLeave
+	local FC, A, state, conn, loadedMap, votedStart, waitingAt, waitSig, runOver, lastLeave, overAt
 	local function stateSig(s)
 		if not s then return "" end
 		local n = 0
@@ -1195,7 +1197,7 @@ do
 	local CARD_TIER = { Bronze = 1, Silver = 2, Gold = 3, Platinum = 4 }
 	local BLESS = { 6, 14, 11, 2, 13, 12, 5, 15, 9, 3, 10, 8, 7, 1, 4 }
 	local CURSE = { "BleedingImmunity", "BurningImmunity", "SlowImmunity", "Runner", "Healer", "Explosive", "Shielded", "Tank", "EnemySpeed", "EnemySpawnCount", "TowerRange", "Stealth", "EnemyHealth", "DoubleBosses", "TowerDamage" }
-	local GOOD_EFFECT = { [20] = 9, [16] = 9, [18] = 8, [19] = 8, [17] = 7, [21] = 7, [14] = 6, [13] = 5, [12] = 5, [9] = 4, [7] = 3, [2] = 3, [10] = 2, [11] = 2 }
+	local GOOD_EFFECT = { [20] = 9, [16] = 9, [18] = 8, [19] = 8, [17] = 8, [21] = 10, [14] = 6, [13] = 5, [12] = 5, [9] = 4, [7] = 3, [2] = 3, [10] = 2, [11] = 2 }
 	local function rank(list, v) for i, x in ipairs(list) do if x == v then return #list - i + 1 end end return 0 end
 
 
@@ -1514,10 +1516,12 @@ do
 			A:FireServer("Sync", nil, nil, 0)
 		end
 		if runOver or isGameOver() then
-			status = "Frostvale: run over, going back to the lobby"
-			if os.clock() - (lastLeave or 0) > 3 then
+			overAt = overAt or os.clock()
+			local again = cfg.frostReplay and os.clock() - overAt < 40
+			status = again and "Frostvale: run over, starting another one" or "Frostvale: run over, going back to the lobby"
+			if os.clock() - (lastLeave or 0) > (again and 60 or 3) then
 				lastLeave = os.clock()
-				fire("PlayerVoteReturn")
+				fire(again and "PlayerVoteReplay" or "PlayerVoteReturn")
 			end
 			return
 		end
@@ -2029,15 +2033,35 @@ local function replaysExhausted()
 	end) == true
 end
 
+local rejoinTries, lastRejoin = 0, -60
+local function rejoinTick()
+	local prompt = gameCall(function() return G.mainGui.MainFrames.MatchRejoinPrompt end)
+	if not (cfg.autoRejoin and prompt and prompt.Visible) then return false end
+	status = "Going back to the match you were disconnected from"
+	if os.clock() - lastRejoin < 15 then return true end
+	lastRejoin = os.clock()
+	rejoinTries += 1
+	if rejoinTries > 2 then
+		fire("PlayerDenyPreviousMatchTeleport")
+		prompt.Visible = false
+		G.mainGui.HUD.Visible = true
+		return false
+	end
+	fire("PlayerRequestPreviousMatchTeleport")
+	return true
+end
+
 local function step()
 	if not cfg.enabled then status = "Paused" return end
+	if not inMatch() and not workspace:FindFirstChild("Lobby") then status = "Go to the lobby to farm" return end
 	if G.gamemode == "ChristmasRun" then
 		speedTick()
 		if cfg.frostvale then frostTick() else status = "Frostvale: turn on Auto Frostvale in Christmas" end
 		return
 	end
 	if not inMatch() then
-		if partyTick() then return
+		if rejoinTick() then return
+		elseif partyTick() then return
 		elseif cfg.autoGuide and guideLobbyTick() then return
 		elseif cfg.autoStory and not storyDone() then storyLobbyTick()
 		elseif cfg.autoBounty then bountyLobbyTick()
@@ -2306,6 +2330,7 @@ local function startUi()
 			{ { "auto", "🤖  Auto" }, { "record", "⏺  Record it myself" } })
 		segmented(card, "When the match ends", nil, "endAction", { { "replay", "🔁  Replay" }, { "next", "⏭  Next" }, { "none", "✋  Nothing" } })
 		toggle(card, "Auto Start Match", "Votes to start the match automatically", "autoStart")
+		toggle(card, "Auto rejoin", "After a disconnect, goes back to the match you were in", "autoRejoin")
 		segmented(card, "Game speed", "Fastest is 2x with the game's speed gamepass and 1.5x without it. Also works in winter modes.", "gameSpeed",
 			{ { "max", "⏩  Fastest" }, { "1.5", "1.5x" }, { "1", "1x" } })
 		toggle(card, "Auto Story", "New accounts: clears every story map in order, then goes on", "autoStory")
@@ -2657,12 +2682,13 @@ local function startUi()
 	do
 		local farm = section(christmasPage, "Christmas Map", 1)
 		toggle(farm, "Farm Christmas Map", "Joins a Christmas Map teleporter from the lobby", "christmas")
-		segmented(farm, "Difficulty", "Easy is recommended: it gives the same event currency as the others and is faster to win", "christmasDiff", { { "Easy", "❄  Easy ★" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard" } })
+		segmented(farm, "Difficulty", "Snowflakes per win: Easy 125, Normal 250, Hard 500. Pick the hardest one you can win", "christmasDiff", { { "Easy", "❄  Easy" }, { "Normal", "🎄  Normal" }, { "Hard", "🎅  Hard ★" } })
 		hint(farm, "Plays the match with your Auto or Recorded mode and your \"When the match ends\" choice. Back in the lobby, it joins a teleporter again. Auto Farm Dungeon goes first, so turn it off to farm Christmas.")
 		toggle(farm, "Hide under the teleporter", "Waits below the floor so players can't see you (winter)", "hideWinter")
 		local frost = section(christmasPage, "Frostvale", 2)
 		toggle(frost, "Auto Frostvale", "Joins Christmas Expedition and plays it for you", "frostvale")
-		hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. The game sends you back to the lobby when the run ends, then it joins again.")
+		toggle(frost, "Replay when a run ends", "Starts another run without going back to the lobby", "frostReplay")
+		hint(frost, "Buys and prestiges the best units, sells the weakest for a rarer one (locks the shop while it saves up), levels units, picks the rarest cards, money and damage blessings and the mildest curse, buys XP with spare cash, and keeps every unit next to the leading enemy. When the run ends it goes back to the lobby and joins again, or replays right away if you turn that on.")
 		local claim = section(christmasPage, "Auto claim", 3)
 		toggle(claim, "Auto claim", "Claims everything ticked below when it is ready", "autoClaim")
 		for _, c in ipairs({ { "claimGifts", "Daily gift and streak" }, { "claimAttendance", "Attendance (playtime)" }, { "claimCalendar", "Calendar days" }, { "claimQuests", "Quest board" },
