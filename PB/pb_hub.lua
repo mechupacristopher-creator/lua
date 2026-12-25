@@ -1,4 +1,4 @@
-local VERSION = "1.8.2"
+local VERSION = "1.9.0"
 local CFG_FILE = "pg_hub_cfg.json"
 
 local G = getgenv()
@@ -27,20 +27,24 @@ local GuardRemote = input("Stance", "HoldG")
 local MeterSvc = Remotes.MeterService
 
 local cfg = {
-	green = false, timingMs = 0, fullOffset = 1.467, serverClock = false, autoCal = false, meterCal5 = {},
+	green = false, timingMs = 0, autoCal = true, cal = {}, tops = { Vertical = 1.224 },
 	speed = false, speedMult = 1.3, infStamina = false, alwaysSprint = false,
 	magnet = false, magnetRange = 25,
 	autoShoot = false, shootRange = 25, antiContest = false, openDist = 6,
 	dribbleGlide = false, gatherGlide = false, shotGlide = false, glideSpeed = 14, dribbleGlideSpeed = 7,
-	ankle = false, ankleRange = 12, combo = "Crossover, Spin, StepBack", loopCombo = false,
+	ankle = false, ankleRange = 12, loopCombo = false, comboKey = "J",
+	comboList = { "Crossover", "BehindBack", "StepBack" }, dribbleLearn = {},
 	block = false, blockRange = 15, blockDelay = 170, steal = false, stealRange = 6,
 	guard = false, guardHoldG = false, guardGap = 6, guardReach = 100,
 	selfLob = false, lobRange = 15,
 	fov = false, fovValue = 80, fullbright = false, noPost = false, antiAfk = false,
 }
-pcall(function() for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do cfg[k] = v end end)
-for _, k in ipairs({ "green", "serverClock", "speed", "infStamina", "alwaysSprint", "magnet", "autoShoot", "dribbleGlide", "gatherGlide", "shotGlide", "ankle", "loopCombo", "block", "steal", "guard", "selfLob", "fov", "fullbright", "noPost", "antiAfk" }) do cfg[k] = false end
-if type(cfg.meterCal5) ~= "table" then cfg.meterCal5 = {} end
+pcall(function()
+	for k, v in pairs(Http:JSONDecode(readfile(CFG_FILE))) do
+		if type(v) == type(cfg[k]) then cfg[k] = v end
+	end
+end)
+for _, k in ipairs({ "green", "speed", "infStamina", "alwaysSprint", "magnet", "autoShoot", "dribbleGlide", "gatherGlide", "shotGlide", "ankle", "loopCombo", "block", "steal", "guard", "selfLob", "fov", "fullbright", "noPost", "antiAfk" }) do cfg[k] = false end
 local function saveCfg() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
 local S = { conns = {}, status = "Idle", last = "No shot yet", cfg = cfg }
@@ -94,11 +98,22 @@ local function charModels()
 end
 
 local pingMs = 60
-local function readPing()
-	local ok, v = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
-	if ok and v and v > 0 then pingMs = pingMs + (math.min(v, pingMs * 1.5) - pingMs) * 0.1 end
-	return pingMs
-end
+local pings = {}
+local pingSteady = false
+task.spawn(function()
+	while alive() do
+		local ok, v = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+		if ok and v and v > 0 then
+			table.insert(pings, v)
+			if #pings > 21 then table.remove(pings, 1) end
+			local sorted = table.clone(pings)
+			table.sort(sorted)
+			pingMs = sorted[math.ceil(#sorted / 4)]
+			pingSteady = sorted[#sorted] - sorted[1] < 20
+		end
+		task.wait(0.5)
+	end
+end)
 
 local DEBUG = G.PGHubDebug == true
 local LOG_FILE = "pg_hub_log.txt"
@@ -113,65 +128,44 @@ local shot = nil
 local lastShot = nil
 local releasing = false
 
-local function release(reason, est, lead)
+local function release(reason, lead)
 	if not shot or shot.released then return end
 	shot.released = true
 	releasing = true
 	ShootRemote:FireServer({ Shoot = false })
 	releasing = false
-	shot.relT, shot.reason, shot.relEst, shot.relLead, shot.relPing = os.clock() - shot.t0, reason, est, lead, pingMs
-	S.last = string.format("Released %.0f ms before the top", (lead or 0) * 1000)
+	shot.relT, shot.reason, shot.relLead, shot.relPing = os.clock() - shot.t0, reason, lead, pingMs
 end
 
-local function calKey(meterType, speed)
-	return (meterType or "") .. ":" .. string.format("%.1f", tonumber(speed) or 0) .. (cfg.serverClock and ":clk2" or "")
+local function leadMs(key)
+	return pingMs - 30 + cfg.timingMs + (cfg.cal[key] or 0)
 end
 
-local function leadMs(meterType, speed)
-	local ping = readPing()
-	return (cfg.serverClock and ping - 40 or ping * 0.5 - 6) + cfg.timingMs + (cfg.meterCal5[calKey(meterType, speed)] or 0)
-end
-S.leadMs = leadMs
+local frameTime = 1 / 60
+conn(RunService.Heartbeat:Connect(function(dt) frameTime += (math.min(dt, 0.05) - frameTime) * 0.1 end))
 
 local function check()
-	if not shot or shot.released or not shot.rate then return end
-	local est = shot.prev + shot.rate * (os.clock() - shot.tprev)
-	shot.speed = shot.speed or tonumber(A(myChar(), "ShotSpeed")) or 1.8
-	local lead = math.max(leadMs(shot.meterType, shot.speed), 0) / 1000
-	local full = cfg.fullOffset
-	shot.full = full
-	if cfg.serverClock and shot.startC then
-		local kTop = (full - shot.m0) / (shot.rate / 60)
-		shot.kTop = kTop
-		if os.clock() >= shot.startC + kTop / 60 - lead then release("Auto release", est, lead) end
-		return
-	end
-	if (full - est) / shot.rate <= lead then release("Auto release", est, lead) end
+	if not shot or shot.released or not shot.step or not cfg.tops[shot.type] then return end
+	local lead = math.max(leadMs(shot.key), 0) / 1000
+	local due = shot.startC + cfg.tops[shot.type] / shot.step / 60 - lead
+	if os.clock() + frameTime / 2 >= due then release("Auto release", lead) end
+end
+
+local function canGreen(s)
+	return s.type ~= "Vertical" or (tonumber(s.win) or 1) > 0.265
 end
 
 local TIMING = { "Very Early", "Early", "Slightly Early", "Good", "Perfect", "Slightly Late", "Late", "Very Late" }
 local function logShot(s, timing, contest)
 	if not DEBUG then return end
-	local why
-	if not s.relT then
-		why = "script never released: " .. (s.rate and "meter never reached target" or "meter rate never measured (no meterOffset changes)")
-	elseif timing and timing < 5 then
-		why = "EARLY: released too soon -> lower lead (Timing Offset down)"
-	elseif timing and timing > 5 then
-		why = s.reason == "Auto release" and "LATE: released too late -> raise Timing Offset" or "LATE: meter peaked before target was reached"
-	else
-		why = "ok"
-	end
-	if s.calMs then why = why .. string.format(" | calibrated %s offset -> %d ms", calKey(s.meterType, s.speed), s.calMs) end
 	local samples = {}
 	for _, p in ipairs(s.samples) do samples[#samples + 1] = string.format("%.0f:%.3f", p[1] * 1000, p[2]) end
-	dbg(string.format(
-		"SHOT kind=%s type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est %.3f / full %.3f, lead %s ms, ping %.0f, offset %d) | rate=%s speed=%s | clock=%s kTop=%s | userReleaseBlocked=%d | %s",
-		tostring(s.kind), tostring(s.meterType), tostring(s.win), timing and TIMING[timing] or "none", tostring(contest), tostring(s.green or false),
+	dbg(string.format("SHOT kind=%s type=%s win=%s result=%s contest=%s%% green=%s | release=%s at %s ms (est lead %s ms, ping %.0f, offset %d) | step=%s | userReleaseBlocked=%d | cal=%d | net=%.0f trip=%s steady=%s%s",
+		s.kind, s.type, tostring(s.win), timing and TIMING[timing] or "none", tostring(contest), tostring(s.green),
 		tostring(s.reason or "none"), s.relT and string.format("%.0f", s.relT * 1000) or "-",
-		s.relEst or -1, s.full or -1, s.relLead and string.format("%.0f", s.relLead * 1000) or "-", s.relPing or pingMs, cfg.timingMs,
-		s.rate and string.format("%.3f/s", s.rate) or "-", tostring(s.speed),
-		s.startC and "meter" or "none", s.kTop and string.format("%.1f", s.kTop) or "-", s.blocked, why))
+		s.relLead and string.format("%.0f", s.relLead * 1000) or "-", s.relPing or pingMs, cfg.timingMs,
+		s.step and string.format("%.4f", s.step) or "-", s.blocked, cfg.cal[s.key] or 0,
+		LP:GetNetworkPing() * 1000, s.trip and string.format("%.0f", s.trip * 1000) or "-", tostring(pingSteady), canGreen(s) and "" or " | no green window"))
 	dbg("  samples(ms:offset) " .. table.concat(samples, " "))
 end
 
@@ -180,19 +174,29 @@ local function onOffset(char)
 	local o = char:GetAttribute("meterOffset")
 	if typeof(o) ~= "Vector2" then return end
 	local now = os.clock()
-	local mag = math.max(math.abs(o.X), math.abs(o.Y))
-	if DEBUG then table.insert(shot.samples, { now - shot.t0, mag }) end
+	if not shot.o0 then shot.o0 = o end
+	local mag = (o - shot.o0).Magnitude
+	if DEBUG then table.insert(shot.samples, { now - shot.t0, o.Magnitude }) end
 	if shot.prev and mag < shot.prev - 1e-3 then
+		if shot.steps >= 8 and not cfg.tops[shot.type] then
+			cfg.tops[shot.type] = shot.prev
+			saveCfg()
+		end
 		release("Meter peaked (late)")
 		return
 	end
 	if shot.prev and mag == shot.prev then return end
-	if not shot.m0 then shot.m0 = mag end
-	shot.steps = (shot.steps or -1) + 1
-	shot.prev, shot.tprev = mag, now
-	local start = now - shot.steps / 60
-	shot.startC = shot.startC and math.min(shot.startC, start) or start
-	if shot.steps >= 3 then shot.rate = (mag - shot.m0) / shot.steps * 60 end
+	if shot.prev then table.insert(shot.diffs, mag - shot.prev) end
+	shot.prev = mag
+	if #shot.diffs < 3 then
+		shot.startC = math.min(shot.startC, now - #shot.diffs / 60)
+		return
+	end
+	local sorted = table.clone(shot.diffs)
+	table.sort(sorted)
+	shot.steps = math.round(mag / sorted[math.ceil(#sorted / 2)])
+	shot.step = mag / shot.steps
+	shot.startC = math.min(shot.startC, now - shot.steps / 60)
 	check()
 end
 
@@ -201,9 +205,13 @@ local function watchChar(char)
 end
 
 local function onRegister(model, meterType, win)
-	if model ~= myChar() or not cfg.green then return end
-	shot = { t0 = os.clock(), released = false, samples = {}, blocked = 0, meterType = tostring(meterType) .. "/" .. tostring(A(model, "Action")), win = win,
-		kind = tostring(A(model, "Action")) .. "/" .. tostring(model:GetAttribute("BaseAnimation")) }
+	if model ~= myChar() or not cfg.green or meterType == "None" then return end
+	local action = tostring(A(model, "Action"))
+	shot = { t0 = os.clock(), released = false, samples = {}, blocked = 0, steps = 0, diffs = {}, startC = math.huge,
+		type = tostring(meterType), key = tostring(meterType) .. "/" .. action, win = win,
+		kind = action .. "/" .. tostring(model:GetAttribute("BaseAnimation")) }
+	shot.trip = S.pressT and shot.t0 - S.pressT
+	S.pressT = nil
 	lastShot = shot
 	S.status = "Shot in progress"
 end
@@ -216,6 +224,25 @@ end
 
 conn(MeterSvc.RegisterPacket.OnClientEvent:Connect(onRegister))
 conn(MeterSvc.UnregisterPacket.OnClientEvent:Connect(onUnregister))
+conn(MeterSvc.UpdateGreenWindow.OnClientEvent:Connect(function(model, win)
+	if lastShot and model == myChar() then lastShot.win = win end
+end))
+local side = {}
+local function learn(key, timing)
+	local cur = cfg.cal[key] or 0
+	if timing == 5 then
+		side[key] = (side[key] or 0) * 0.9
+		return
+	elseif timing == 4 then
+		cur += side[key] or 0
+	else
+		side[key] = timing > 5 and 1 or -1
+		cur += 3 * side[key]
+	end
+	cfg.cal[key] = math.clamp(cur, -30, 30)
+	saveCfg()
+end
+
 local IF = Remotes.InterfaceService
 local lastGreenT = 0
 conn(IF.ShowFeedback.OnClientEvent:Connect(function(model, contest, timing)
@@ -224,15 +251,8 @@ conn(IF.ShowFeedback.OnClientEvent:Connect(function(model, contest, timing)
 	lastShot = nil
 	timing = tonumber(timing)
 	if timing and TIMING[timing] then
-		S.last = TIMING[timing] .. (s.relLead and string.format(" - %.0f ms before the top", s.relLead * 1000) or "")
-		if cfg.autoCal and s.relT and s.reason == "Auto release" and timing ~= 5 then
-			local key = calKey(s.meterType, s.speed)
-			local cur = cfg.meterCal5[key] or 0
-			cur = math.clamp(cur + (timing - 5) * 3, -80, 80)
-			cfg.meterCal5[key] = cur
-			s.calMs = cur
-			saveCfg()
-		end
+		S.last = TIMING[timing] .. (canGreen(s) and "" or " (no green window)")
+		if cfg.autoCal and pingSteady and s.relLead and canGreen(s) then learn(s.key, timing) end
 	end
 	task.delay(0.4, function()
 		s.green = os.clock() - lastGreenT < 1
@@ -242,7 +262,7 @@ end))
 conn(IF.RunGreenEffect.OnClientEvent:Connect(function(model)
 	if model == LP.Name or model == myChar() or model == LP then lastGreenT = os.clock() end
 end))
-dbg("---- loaded v" .. VERSION .. " ping " .. math.floor(readPing()) .. " offset " .. cfg.timingMs .. " full " .. cfg.fullOffset)
+dbg("---- loaded v" .. VERSION .. " ping " .. math.floor(pingMs) .. " offset " .. cfg.timingMs)
 if myChar() then watchChar(myChar()) end
 conn(workspace.Characters.ChildAdded:Connect(function(c) if c.Name == LP.Name then watchChar(c) end end))
 
@@ -267,6 +287,18 @@ local sprintHeld = false
 S.onNamecall = function(self, a)
 	if self == SprintRemote then
 		sprintHeld = a == true
+	elseif self == ShootRemote and type(a) == "table" and a.Shoot then
+		S.pressT = os.clock()
+	elseif self == ShootRemote and type(a) == "table" and a.Shoot == false and not a.Input
+		and cfg.green and S.pressT and os.clock() - S.pressT < 1 and S.haveBall then
+		local press = S.pressT
+		task.delay(1, function()
+			if S.pressT == press then
+				S.pressT = nil
+				ShootRemote:FireServer({ Shoot = false })
+			end
+		end)
+		return true
 	elseif self == ShootRemote and type(a) == "table" and a.Shoot == false
 		and cfg.green and shot ~= nil and not shot.released and not releasing then
 		shot.blocked += 1
@@ -331,7 +363,7 @@ conn(RunService.Stepped:Connect(function()
 		return
 	end
 	if not char:GetAttribute("CanMove") then return end
-	local ws = math.min(char:GetAttribute("WalkSpeed") or 14, 14)
+	local ws = math.min(char:GetAttribute("WalkSpeed") or 14, 17)
 	local gTarget, gHandler, gVel, gGap, gRecover
 	if S.computeGuard then gTarget, gHandler, gVel, gGap, gRecover = S.computeGuard() end
 	S.guardTarget = gTarget
@@ -380,7 +412,9 @@ conn(RunService.Stepped:Connect(function()
 	end
 	if mult == 1 then return end
 	local v = bv.Velocity
-	bv.Velocity = Vector3.new(v.X * mult, v.Y, v.Z * mult)
+	local flat = Vector3.new(v.X, 0, v.Z) * mult
+	if flat.Magnitude > 27 then flat = flat.Unit * 27 end
+	bv.Velocity = flat + Vector3.new(0, v.Y, 0)
 end))
 
 local function looseBall(pos)
@@ -434,7 +468,6 @@ if DribbleCfg and type(DribbleCfg.Moves) == "table" then
 		end
 	end
 end
-if type(cfg.dribbleLearn) ~= "table" then cfg.dribbleLearn = {} end
 
 local function moveProfile(model)
 	local pkg = A(model, "LastDribblePackage")
@@ -528,8 +561,6 @@ local function doMove(move)
 	return true
 end
 
-if type(cfg.comboList) ~= "table" then cfg.comboList = { "Crossover", "BehindBack", "StepBack" } end
-
 local function waitIdle(timeout)
 	local t0 = os.clock()
 	while os.clock() - t0 < timeout do
@@ -564,11 +595,13 @@ S.playCombo = playCombo
 local function others()
 	local me = myChar()
 	local myTeam = me and A(me, "Team") or 0
+	local playing = me and A(me, "InGame")
 	local list = {}
 	for _, c in ipairs(charModels()) do
 		if c ~= me and c.Name ~= "InvisCharacter" and c:FindFirstChild("HumanoidRootPart") then
 			local t = A(c, "Team")
-			if myTeam == 0 or t ~= myTeam then list[#list + 1] = c end
+			local sameGame = not playing or (A(c, "InGame") and A(c, "CourtNumber") == A(me, "CourtNumber"))
+			if sameGame and (myTeam == 0 or t ~= myTeam) then list[#list + 1] = c end
 		end
 	end
 	return list
@@ -619,6 +652,7 @@ task.spawn(function()
 			local pos = Proxy.Position
 			local action = A(me, "Action") or ""
 			local iHave = hasBall(me)
+			S.haveBall = iHave
 			if iHave and action == "" then
 				local opp, od = nearestOpp(pos)
 				if cfg.autoShoot and now - lastShootT > 1.5 then
@@ -830,23 +864,23 @@ local ag = shootTab:Section({ name = "Auto Green", side = "left" })
 S.greenToggle = ag:Toggle({ name = "Auto Green", default = false, Callback = setCfg("green") })
 ag:Slider({ name = "Timing Offset (ms)", min = -80, max = 80, default = cfg.timingMs, decimals = 0,
 	Callback = function(v) setCfg("timingMs")(math.floor(v + 0.5)) end })
-ag:Toggle({ name = "Server Clock Timing", default = false, Callback = setCfg("serverClock") })
 ag:Label({ name = "Hold or tap E. Late? Raise the offset. Early? Lower it." })
 local cal = shootTab:Section({ name = "Auto Calibrate", side = "left" })
 cal:Toggle({ name = "Auto Calibrate", default = cfg.autoCal, Callback = setCfg("autoCal") })
-cal:Label({ name = "Learns from every Early / Late result, separately for each meter." })
+cal:Label({ name = "Learns from Early / Late results. Shots the game gives no green window are skipped." })
 cal:Button({ name = "Reset Timing", Callback = function()
-	cfg.meterCal5 = {}
+	cfg.cal, cfg.tops = {}, { Vertical = 1.224 }
+	table.clear(side)
 	saveCfg()
 	Library:create_notification({ name = "Timing reset", duration = 2 })
 end })
 local st = shootTab:Section({ name = "Status", side = "right" })
 liveLabel(st, function() return S.status end)
 liveLabel(st, function() return "Last shot: " .. S.last end)
-liveLabel(st, function() return string.format("Ping %.0f ms - going %.0f ms early", pingMs, math.max(leadMs("Vertical", 1.8), 0)) end)
+liveLabel(st, function() return string.format("Ping %.0f ms - going %.0f ms early", pingMs, math.max(leadMs("Vertical/Shooting"), 0)) end)
 
 local function toggle(sec, name, key)
-	return sec:Toggle({ name = name, default = false, Callback = setCfg(key) })
+	return sec:Toggle({ name = name, default = cfg[key], Callback = setCfg(key) })
 end
 local function slider(sec, name, min, max, key, dec)
 	return sec:Slider({ name = name, min = min, max = max, default = cfg[key], decimals = dec or 0, Callback = setCfg(key) })
@@ -891,10 +925,10 @@ liveLabel(cb, function()
 	return #cfg.comboList > 0 and ("Combo: " .. table.concat(cfg.comboList, " > ")) or "Combo: add moves above"
 end)
 cb:Button({ name = "Play Combo", Callback = playCombo })
-cb:Keybind({ name = "Combo Key", default = Enum.KeyCode[cfg.comboKey or "J"] or Enum.KeyCode.J, Callback = function(k) setCfg("comboKey")(k.Name) end })
+cb:Keybind({ name = "Combo Key", default = Enum.KeyCode[cfg.comboKey] or Enum.KeyCode.J, Callback = function(k) setCfg("comboKey")(k.Name) end })
 toggle(cb, "Loop Combo", "loopCombo")
 conn(game:GetService("UserInputService").InputBegan:Connect(function(input, gpe)
-	if not gpe and input.KeyCode.Name == (cfg.comboKey or "J") then playCombo() end
+	if not gpe and input.KeyCode.Name == (cfg.comboKey) then playCombo() end
 end))
 
 local defTab = win:Tab({ name = "Defense", icon = "lucide:shield" })
